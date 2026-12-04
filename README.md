@@ -21,7 +21,14 @@ This integration wrangles your ZTE H369A (Experia Box v10) into Home Assistant. 
 
 ## 📦 Installation
 
-Grab it via [HACS](https://hacs.xyz/):
+Grab it via the **Marketplace** (Home Assistant 2026.11 or newer, where it replaces HACS):
+
+1. **Settings** > **Marketplace**.
+2. Select **Add from link** (upper right), enter `adrighem/ha-kpn-experia-v10` and select **Add**.
+3. Choose **Integration** under **Type** if asked, then select the repository and **Install**.
+4. Restart Home Assistant if a repair asks for it.
+
+On Home Assistant older than 2026.11, use [HACS](https://hacs.xyz/) instead:
 
 1. HACS > Integrations > 3 dots (top right) > Custom repositories.
 2. Add `https://github.com/adrighem/ha-kpn-experia-v10` as an **Integration**.
@@ -36,3 +43,13 @@ Forget YAML. This is the future.
 2. Click **Add Integration** and search for **ExperiaBox v10**.
 3. Punch in your router's IP, username (usually `admin`), and password.
 4. Enjoy the data.
+
+## 🏷️ Device tracker attributes
+
+Each scanner entity exposes `ip` (preferring IPv4), `ip_assignment`
+(`dynamic`, `reserved`, `static`, or `unknown`) and `connection_type`
+(`ethernet`, `wifi`, or `unknown`). Guest Wi-Fi is reported as `wifi`.
+DHCP reservations are cached for five minutes. If their lookup fails, DHCP
+assignment is `unknown` until the next successful refresh; device discovery
+continues. Disconnected clients retain the metadata reported by the router,
+which describes their last known connection rather than a current link.

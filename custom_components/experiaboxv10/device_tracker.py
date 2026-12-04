@@ -101,5 +101,9 @@ class ExperiaBoxV10DeviceScannerEntity(ExperiaBoxV10Entity, ScannerEntity):
         """Return the state attributes."""
         device = self._device
         if device:
-            return {"ip": device.ip}
+            return {
+                "ip": device.ip,
+                "ip_assignment": device.ip_assignment,
+                "connection_type": device.connection_type,
+            }
         return {}

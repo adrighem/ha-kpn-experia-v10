@@ -70,7 +70,7 @@ async def test_coordinator_update_data(coordinator):
 @pytest.mark.asyncio
 async def test_coordinator_preserves_devices_on_update_failure(coordinator):
     """Test device list is preserved when device discovery fails after first data."""
-    old_devices = [Device("MAC1", "Name1", "1.1.1.1", True)]
+    old_devices = [Device("MAC1", "Name1", "1.1.1.1", True, "reserved", "wifi")]
     mock_router_info = RouterInfo("H369A", "V1.0", "V10.C.26.04", "SN1", 100)
     mock_wan_info = WanInfo("8.8.8.8", True, "Up")
     mock_traffic_info = TrafficInfo(1000, 2000, 10, 20)
@@ -93,6 +93,11 @@ async def test_coordinator_preserves_devices_on_update_failure(coordinator):
     data = await coordinator._async_update_data()
 
     assert data.devices == old_devices
+    coordinator.data = data
+    entity = ExperiaBoxV10DeviceScannerEntity(coordinator, "MAC1")
+    assert entity.extra_state_attributes == {
+        "ip": "1.1.1.1", "ip_assignment": "reserved", "connection_type": "wifi",
+    }
 
 @pytest.mark.asyncio
 async def test_coordinator_logs_device_permission_denied_at_debug(coordinator, caplog):
@@ -359,7 +364,9 @@ def test_entity_properties(coordinator):
     assert entity.name == "Test Device"
     assert entity.is_connected is True
     assert entity.source_type == "router"
-    assert entity.extra_state_attributes == {"ip": "192.168.1.10"}
+    assert entity.extra_state_attributes == {
+        "ip": "192.168.1.10", "ip_assignment": "unknown", "connection_type": "unknown",
+    }
 
 def test_entity_unique_id_falls_back_to_entry_id(coordinator):
     """Test entity unique IDs stay stable when the router omits serial."""

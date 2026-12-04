@@ -13,7 +13,10 @@ from aiohttp import ClientSession
 
 _LOGGER = logging.getLogger(__name__)
 
-Device = namedtuple("Device", ["mac", "name", "ip", "active"])
+Device = namedtuple(
+    "Device", ["mac", "name", "ip", "active", "ip_assignment", "connection_type"],
+    defaults=["unknown", "unknown"],
+)
 RouterInfo = namedtuple(
     "RouterInfo", ["model", "hardware_version", "software_version", "serial_number", "uptime"]
 )
@@ -49,6 +52,7 @@ _OPTIONAL_PERMISSION_DENIED_SERVICES = {
     "Scheduler",
 }
 _CONTEXT_REFRESH_INTERVAL = 25 * 60
+_RESERVATION_CACHE_TTL = 5 * 60
 
 
 class ExperiaBoxV10ApiError(Exception):
@@ -79,6 +83,8 @@ class ExperiaBoxV10Api:
         self._context_created_at: float | None = None
         self._user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
         self._login_lock = asyncio.Lock()
+        self._reserved_macs: set[str] | None = None
+        self._reservations_fetched_at: float | None = None
 
     def _clear_context(self) -> None:
         """Clear cached router login context."""
@@ -333,6 +339,79 @@ class ExperiaBoxV10Api:
             self._clear_context()
             raise
 
+    async def _refresh_reservations(self) -> None:
+        """Cache reservations; an unavailable lookup must not stop discovery."""
+        if (
+            self._reservations_fetched_at is not None
+            and time.monotonic() - self._reservations_fetched_at < _RESERVATION_CACHE_TTL
+        ):
+            return
+        self._reserved_macs = None
+        try:
+            data = await self._request("DHCPv4.Server.Pool.default", "getStaticLeases")
+            leases = data.get("status")
+            if isinstance(leases, list):
+                self._reserved_macs = {
+                    str(lease["MACAddress"]).upper()
+                    for lease in leases
+                    if isinstance(lease, dict) and lease.get("MACAddress")
+                }
+        except Exception as err:
+            _LOGGER.debug("IPv4 reservations unavailable: %s", err)
+        # Also throttle failed lookups, without treating stale data as current.
+        self._reservations_fetched_at = time.monotonic()
+
+    @staticmethod
+    def _connection_type(device: dict, parent_is_wifi: bool = False) -> str:
+        """Prefer the actual client link over tags and an extender's uplink."""
+        links = device.get("ULinks") or []
+        link_types = {
+            str(link.get("Type", "")).lower()
+            for link in links if isinstance(link, dict)
+        }
+        if link_types & {"wifi", "wifiguest"}:
+            return "wifi"
+        if "ethernet" in link_types:
+            return "ethernet"
+        tags = str(device.get("Tags", "")).lower().split()
+        interface = str(device.get("InterfaceName") or device.get("Layer2Interface") or "").lower()
+        if "wifi" in tags or "wl" in interface:
+            return "wifi"
+        if "eth" in tags or "lan" in tags or "eth" in interface:
+            return "ethernet"
+        # ssw_sta alone also occurs on Ethernet clients, so is not evidence.
+        return "wifi" if parent_is_wifi else "unknown"
+
+    def _ip_assignment(self, mac: str, ip: str, source: str) -> str:
+        """Classify how a client got its IPv4 address; unknown without evidence."""
+        reserved = self._reserved_macs is not None and mac in self._reserved_macs
+        if ip and ":" not in ip:
+            if source == "static":
+                return "static"
+            if reserved:
+                return "reserved"
+            if source == "dhcp" and self._reserved_macs is not None:
+                return "dynamic"
+            return "unknown"
+        # An offline client may have no IPv4 address but still has a reservation.
+        return "reserved" if reserved else "unknown"
+
+    def _store_device(self, record: dict, results: dict[str, Device], connection: str) -> None:
+        """Build snapshot metadata, preserving IPv4 across duplicate MAC records."""
+        mac = str(record["PhysAddress"]).upper()
+        previous = results.get(mac)
+        ip = str(record.get("IPAddress") or "")
+        source = str(record.get("IPAddressSource") or "").lower()
+        assignment = self._ip_assignment(mac, ip, source)
+        if previous and previous.ip and ":" not in previous.ip and (not ip or ":" in ip):
+            ip, assignment = previous.ip, previous.ip_assignment
+        if previous and connection == "unknown":
+            connection = previous.connection_type
+        results[mac] = Device(
+            mac, str(record.get("Name", record.get("Key", mac))), ip,
+            bool(record.get("Active", False)), assignment, connection,
+        )
+
     def _parse_devices(self, status_list: list[dict], track_wired_devices: bool, results: dict[str, Device], parent_is_wifi: bool = False) -> None:
         """Parse a list of device objects and update the results dictionary."""
         for d in status_list:
@@ -343,48 +422,30 @@ class ExperiaBoxV10Api:
             if not mac:
                 continue
 
-            active = bool(d.get("Active", False))
-            tags = str(d.get("Tags", "")).lower().split()
-            inf = str(d.get("InterfaceName", d.get("Layer2Interface", ""))).lower()
-
-            is_wifi = parent_is_wifi or "wifi" in tags or "ssw_sta" in tags or "wl0" in inf or "wl1" in inf
-            is_wired = not is_wifi and ("eth" in tags or "lan" in tags or "eth" in inf)
-
-            if not track_wired_devices and is_wired:
+            connection = self._connection_type(d, parent_is_wifi)
+            if not track_wired_devices and connection == "ethernet":
                 continue
-
-            results[mac.upper()] = Device(
-                mac.upper(),
-                str(d.get("Name", d.get("Key", mac))),
-                str(d.get("IPAddress", "")),
-                active
-            )
+            self._store_device(d, results, connection)
 
     def _parse_topology(self, nodes: list[dict], track_wired_devices: bool, results: dict[str, Device], parent_is_wifi: bool = False) -> None:
         """Recursively parse the topology tree and update the results dictionary."""
         for node in nodes:
-            tags = str(node.get("Tags", "")).lower().split()
-            inf = str(node.get("InterfaceName", node.get("Layer2Interface", ""))).lower()
-            is_wifi = parent_is_wifi or "wifi" in tags or "ssw_sta" in tags or "wl0" in inf or "wl1" in inf
+            if not isinstance(node, dict):
+                continue
+            connection = self._connection_type(node, parent_is_wifi)
 
             mac = node.get("PhysAddress")
             if mac:
-                is_wired = not is_wifi and ("eth" in tags or "lan" in tags or "eth" in inf)
-                if not track_wired_devices and is_wired:
-                    continue
-                results[mac.upper()] = Device(
-                    mac.upper(),
-                    str(node.get("Name", node.get("Key", mac))),
-                    str(node.get("IPAddress", "")),
-                    bool(node.get("Active", False))
-                )
+                if track_wired_devices or connection != "ethernet":
+                    self._store_device(node, results, connection)
 
             children = node.get("Children")
             if isinstance(children, list):
-                self._parse_topology(children, track_wired_devices, results, parent_is_wifi=is_wifi)
+                self._parse_topology(children, track_wired_devices, results, parent_is_wifi=connection == "wifi")
 
     async def get_devices(self, track_wired_devices: bool = False) -> list[Device]:
         """Get connected devices."""
+        await self._refresh_reservations()
         results: dict[str, Device] = {}
         successful_query = False
         last_error: Exception | None = None
