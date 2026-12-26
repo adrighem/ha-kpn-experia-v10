@@ -6,7 +6,6 @@
 ### Features
 
 * **device_tracker:** recognise Wi-Fi clients behind KPN access points and expose `wifi_band` ([e9f4dee](https://github.com/adrighem/ha-kpn-experia-v10/commit/e9f4deea98a0880abe682a3d6f893dac027ba890))
-* **device_tracker:** recognise Wi-Fi clients behind KPN access points, harden device discovery ([460925c](https://github.com/adrighem/ha-kpn-experia-v10/commit/460925c9ecf6a52feaa52d410568002949721352))
 
 
 ### Bug Fixes
