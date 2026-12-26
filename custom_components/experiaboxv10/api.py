@@ -3,20 +3,26 @@
 from __future__ import annotations
 
 from collections import namedtuple
-from dataclasses import dataclass, field
 import asyncio
+from functools import partial
 import logging
 from json import JSONDecodeError
 import time
 from typing import Any
 from aiohttp import ClientSession
 
+from .discovery import Device, DeviceParser
+from .parental import (
+    ParentalSchedule,
+    block_call,
+    parse_schedules,
+    schedule_exists,
+    schedule_query,
+    unblock_calls,
+)
+
 _LOGGER = logging.getLogger(__name__)
 
-Device = namedtuple(
-    "Device", ["mac", "name", "ip", "active", "ip_assignment", "connection_type"],
-    defaults=["unknown", "unknown"],
-)
 RouterInfo = namedtuple(
     "RouterInfo", ["model", "hardware_version", "software_version", "serial_number", "uptime"]
 )
@@ -24,17 +30,6 @@ WanInfo = namedtuple("WanInfo", ["external_ip", "connected", "link_status"])
 TrafficInfo = namedtuple(
     "TrafficInfo", ["bytes_sent", "bytes_received", "packets_sent", "packets_received"]
 )
-
-
-@dataclass(frozen=True)
-class ParentalSchedule:
-    """Class representing parental control schedule info."""
-
-    scheduled: bool
-    blocked: bool
-    rules: list[dict[str, Any]] = field(default_factory=list)
-    override: str | None = None
-    value: str | None = None
 
 
 _AUTH_ERROR_CODES = {"196621", "196614"}
@@ -47,12 +42,23 @@ _AUTH_ERROR_TEXT_MARKERS = (
 )
 _OPTIONAL_PERMISSION_DENIED_SERVICES = {
     "Devices.Device.guest",
+    "DHCPv4.Server.Pool.default",
     "NeMo.Intf.eth0",
     "NMC.Wifi",
     "Scheduler",
 }
 _CONTEXT_REFRESH_INTERVAL = 25 * 60
 _RESERVATION_CACHE_TTL = 5 * 60
+_RESERVATION_TIMEOUT = 10
+_DEVICE_ENDPOINT = "ws/NeMo/Intf/lan:getMIBs"
+# (expression, required). Clients missing from the inactive query still read as
+# not connected, so only the active query is needed for a complete view.
+_DEVICE_QUERIES = (
+    ("not interface and not self and not voice and .Active==false", False),
+    ("not interface and not self and not voice and .Active==true", True),
+)
+# (network, required). The guest tree is optional on some firmware.
+_TOPOLOGY_NETWORKS = (("lan", True), ("guest", False))
 
 
 class ExperiaBoxV10ApiError(Exception):
@@ -86,11 +92,25 @@ class ExperiaBoxV10Api:
         self._reserved_macs: set[str] | None = None
         self._reservations_fetched_at: float | None = None
 
-    def _clear_context(self) -> None:
-        """Clear cached router login context."""
+    def _clear_context(self, sent_with: str | None = None) -> None:
+        """Clear cached router login context.
+
+        A failed request passes the context id it was sent with, so a late
+        failure cannot discard the context a concurrent call just renewed.
+        """
+        if sent_with is not None and sent_with != self._context_id:
+            return
         self._context_id = None
         self._cookie = None
         self._context_created_at = None
+
+    def reset_session(self) -> None:
+        """Force a new login on the next request.
+
+        Backstop for an expired session the router reports in a form that is
+        not recognised as an authentication error.
+        """
+        self._clear_context()
 
     def _context_refresh_due(self) -> bool:
         """Return true when the cached context should be renewed proactively."""
@@ -152,10 +172,11 @@ class ExperiaBoxV10Api:
         parameters: dict | None,
         endpoint: str,
         retry_on_auth_error: bool,
+        context_id: str,
         error_message: str,
     ) -> dict[str, Any]:
         """Clear cached login data and retry once after an auth failure."""
-        self._clear_context()
+        self._clear_context(context_id)
         if retry_on_auth_error:
             return await self._request(
                 service,
@@ -245,12 +266,8 @@ class ExperiaBoxV10Api:
         retry_on_auth_error: bool = True,
     ) -> dict[str, Any]:
         """Make a request to the router API."""
-        if (
-            not self._context_id
-            or self._cookie is None
-            or self._context_refresh_due()
-        ):
-            await self._get_context()
+        # Keep the returned pair: the cached one can change while we await.
+        context_id, cookie = await self._get_context()
 
         # Only override default if it's the standard gateway and we know these services need root /ws
         if endpoint == "ws/NeMo/Intf/lan:getMIBs" and service in ("sah.Device.Information", "DeviceInfo", "sah.Device.WiFi.Radio"):
@@ -259,9 +276,9 @@ class ExperiaBoxV10Api:
         url = f"http://{self._host}/{endpoint}"
         headers = {
             "Content-Type": "application/x-sah-ws-4-call+json",
-            "Authorization": f"X-Sah {self._context_id}",
-            "X-Context": self._context_id,
-            "Cookie": self._cookie,
+            "Authorization": f"X-Sah {context_id}",
+            "X-Context": context_id,
+            "Cookie": cookie,
             "User-Agent": self._user_agent,
         }
         payload = {
@@ -269,15 +286,19 @@ class ExperiaBoxV10Api:
             "method": method,
             "parameters": parameters or {},
         }
+        retry = partial(
+            self._retry_after_auth_error,
+            service,
+            method,
+            parameters,
+            endpoint,
+            retry_on_auth_error,
+            context_id,
+        )
         try:
             async with self._session.post(url, headers=headers, json=payload) as resp:
                 if resp.status in (401, 403):
-                    return await self._retry_after_auth_error(
-                        service,
-                        method,
-                        parameters,
-                        endpoint,
-                        retry_on_auth_error,
+                    return await retry(
                         f"Router authentication failed with HTTP {resp.status}"
                     )
 
@@ -286,13 +307,8 @@ class ExperiaBoxV10Api:
                     data = await resp.json(content_type=None)
                 except JSONDecodeError as err:
                     try:
-                        return await self._retry_after_auth_error(
-                            service,
-                            method,
-                            parameters,
-                            endpoint,
-                            retry_on_auth_error,
-                            "Router returned a non-JSON response after authentication retry",
+                        return await retry(
+                            "Router returned a non-JSON response after authentication retry"
                         )
                     except ExperiaBoxV10AuthenticationError as auth_err:
                         raise auth_err from err
@@ -303,12 +319,7 @@ class ExperiaBoxV10Api:
 
                     if error_code is not None:
                         if self._is_auth_error(error_code, error_text):
-                            return await self._retry_after_auth_error(
-                                service,
-                                method,
-                                parameters,
-                                endpoint,
-                                retry_on_auth_error,
+                            return await retry(
                                 f"Router session expired after retry: {data}"
                             )
                         elif error_code == "196618" and service == "sah.Device.WiFi.Radio":
@@ -316,12 +327,7 @@ class ExperiaBoxV10Api:
                             return {}
                         elif error_code == "13":
                             if self._should_retry_permission_denied(service):
-                                return await self._retry_after_auth_error(
-                                    service,
-                                    method,
-                                    parameters,
-                                    endpoint,
-                                    retry_on_auth_error,
+                                return await retry(
                                     f"Router permission denied after authentication retry: {data}"
                                 )
                             raise ExperiaBoxV10PermissionDeniedError(
@@ -333,10 +339,12 @@ class ExperiaBoxV10Api:
                             )
 
                 return data if isinstance(data, dict) else {}
-        except ExperiaBoxV10PermissionDeniedError:
+        except ExperiaBoxV10ApiError:
+            # A router application error says nothing about the session, and
+            # auth failures already cleared the context before retrying.
             raise
         except Exception:
-            self._clear_context()
+            self._clear_context(context_id)
             raise
 
     async def _refresh_reservations(self) -> None:
@@ -348,7 +356,9 @@ class ExperiaBoxV10Api:
             return
         self._reserved_macs = None
         try:
-            data = await self._request("DHCPv4.Server.Pool.default", "getStaticLeases")
+            # Optional metadata must not hold up device discovery.
+            async with asyncio.timeout(_RESERVATION_TIMEOUT):
+                data = await self._request("DHCPv4.Server.Pool.default", "getStaticLeases")
             leases = data.get("status")
             if isinstance(leases, list):
                 self._reserved_macs = {
@@ -361,138 +371,62 @@ class ExperiaBoxV10Api:
         # Also throttle failed lookups, without treating stale data as current.
         self._reservations_fetched_at = time.monotonic()
 
-    @staticmethod
-    def _connection_type(device: dict, parent_is_wifi: bool = False) -> str:
-        """Prefer the actual client link over tags and an extender's uplink."""
-        links = device.get("ULinks") or []
-        link_types = {
-            str(link.get("Type", "")).lower()
-            for link in links if isinstance(link, dict)
-        }
-        if link_types & {"wifi", "wifiguest"}:
-            return "wifi"
-        if "ethernet" in link_types:
-            return "ethernet"
-        tags = str(device.get("Tags", "")).lower().split()
-        interface = str(device.get("InterfaceName") or device.get("Layer2Interface") or "").lower()
-        if "wifi" in tags or "wl" in interface:
-            return "wifi"
-        if "eth" in tags or "lan" in tags or "eth" in interface:
-            return "ethernet"
-        # ssw_sta alone also occurs on Ethernet clients, so is not evidence.
-        return "wifi" if parent_is_wifi else "unknown"
-
-    def _ip_assignment(self, mac: str, ip: str, source: str) -> str:
-        """Classify how a client got its IPv4 address; unknown without evidence."""
-        reserved = self._reserved_macs is not None and mac in self._reserved_macs
-        if ip and ":" not in ip:
-            if source == "static":
-                return "static"
-            if reserved:
-                return "reserved"
-            if source == "dhcp" and self._reserved_macs is not None:
-                return "dynamic"
-            return "unknown"
-        # An offline client may have no IPv4 address but still has a reservation.
-        return "reserved" if reserved else "unknown"
-
-    def _store_device(self, record: dict, results: dict[str, Device], connection: str) -> None:
-        """Build snapshot metadata, preserving IPv4 across duplicate MAC records."""
-        mac = str(record["PhysAddress"]).upper()
-        previous = results.get(mac)
-        ip = str(record.get("IPAddress") or "")
-        source = str(record.get("IPAddressSource") or "").lower()
-        assignment = self._ip_assignment(mac, ip, source)
-        if previous and previous.ip and ":" not in previous.ip and (not ip or ":" in ip):
-            ip, assignment = previous.ip, previous.ip_assignment
-        if previous and connection == "unknown":
-            connection = previous.connection_type
-        results[mac] = Device(
-            mac, str(record.get("Name", record.get("Key", mac))), ip,
-            bool(record.get("Active", False)), assignment, connection,
-        )
-
-    def _parse_devices(self, status_list: list[dict], track_wired_devices: bool, results: dict[str, Device], parent_is_wifi: bool = False) -> None:
-        """Parse a list of device objects and update the results dictionary."""
-        for d in status_list:
-            if not isinstance(d, dict):
-                continue
-
-            mac = d.get("PhysAddress")
-            if not mac:
-                continue
-
-            connection = self._connection_type(d, parent_is_wifi)
-            if not track_wired_devices and connection == "ethernet":
-                continue
-            self._store_device(d, results, connection)
-
-    def _parse_topology(self, nodes: list[dict], track_wired_devices: bool, results: dict[str, Device], parent_is_wifi: bool = False) -> None:
-        """Recursively parse the topology tree and update the results dictionary."""
-        for node in nodes:
-            if not isinstance(node, dict):
-                continue
-            connection = self._connection_type(node, parent_is_wifi)
-
-            mac = node.get("PhysAddress")
-            if mac:
-                if track_wired_devices or connection != "ethernet":
-                    self._store_device(node, results, connection)
-
-            children = node.get("Children")
-            if isinstance(children, list):
-                self._parse_topology(children, track_wired_devices, results, parent_is_wifi=connection == "wifi")
+    async def _query_device_records(self, service: str, method: str, parameters: dict[str, str]) -> list[Any]:
+        """Return the record list of a device query; empty on an unexpected shape."""
+        data = await self._request(service, method, parameters, endpoint=_DEVICE_ENDPOINT)
+        status = data.get("status")
+        return status if isinstance(status, list) else []
 
     async def get_devices(self, track_wired_devices: bool = False) -> list[Device]:
-        """Get connected devices."""
+        """Get known devices.
+
+        Raises the last query error when no complete view of the connected
+        clients could be built, so callers keep their previous list instead of
+        treating a partial answer as everyone having left.
+        """
         await self._refresh_reservations()
-        results: dict[str, Device] = {}
-        successful_query = False
+        parser = DeviceParser(self._reserved_macs)
+        complete = True
         last_error: Exception | None = None
 
         # 1. Try generic Devices:get on privileged gateway (proven in trace)
-        for expression in (
-            "not interface and not self and not voice and .Active==false",
-            "not interface and not self and not voice and .Active==true",
-        ):
+        for expression, required in _DEVICE_QUERIES:
             try:
-                data = await self._request(
-                    "Devices", "get",
-                    {"expression": expression, "flags": "full_links"},
-                    endpoint="ws/NeMo/Intf/lan:getMIBs"
+                records = await self._query_device_records(
+                    "Devices", "get", {"expression": expression, "flags": "full_links"}
                 )
-                successful_query = True
-                status = data.get("status")
-                if isinstance(status, list):
-                    self._parse_devices(status, track_wired_devices, results)
             except Exception as err:
                 last_error = err
+                complete = complete and not required
                 _LOGGER.debug("Failed to get devices via targeted query: %s", err)
+                continue
+            parser.add_records(records)
 
-        # 2. Try topology traversal as fallback
-        if not results:
-            for network in ("lan", "guest"):
+        # 2. Try topology traversal when the targeted view is incomplete or empty
+        if not complete or not parser.devices:
+            for network, required in _TOPOLOGY_NETWORKS:
                 try:
-                    data = await self._request(
+                    nodes = await self._query_device_records(
                         f"Devices.Device.{network}", "topology",
                         {"expression": "not logical", "flags": "no_recurse|no_actions"},
-                        endpoint="ws/NeMo/Intf/lan:getMIBs"
                     )
-                    successful_query = True
-                    status = data.get("status")
-                    if isinstance(status, list):
-                        self._parse_topology(status, track_wired_devices, results)
                 except Exception as err:
                     last_error = err
                     _LOGGER.debug("Failed to get %s topology: %s", network, err)
+                    continue
+                parser.add_topology(nodes)
+                complete = complete or required
 
-        # Final check to see if we found anything
-        if not results:
+        if not complete and last_error:
+            raise last_error
+        if not parser.devices:
             _LOGGER.debug("No devices discovered on %s", self._host)
-            if not successful_query and last_error:
-                raise last_error
 
-        return list(results.values())
+        # Filter after merging, so duplicate records cannot dodge the filter.
+        return [
+            device for device in parser.devices.values()
+            if track_wired_devices or device.connection_type != "ethernet"
+        ]
 
     async def get_router_info(self) -> RouterInfo:
         """Get router system information."""
@@ -514,7 +448,7 @@ class ExperiaBoxV10Api:
         # If uptime is still 0, try to get it from Time service (common in new firmware)
         if uptime == 0:
             try:
-                time_data = await self._request("Time", "getTime")
+                await self._request("Time", "getTime")
                 nmc_data = await self._request("NMC", "get")
                 uptime = int(nmc_data.get("status", {}).get("UpTime", 0) or 0)
             except Exception:
@@ -661,95 +595,39 @@ class ExperiaBoxV10Api:
             parameters={"type": "ToD"},
             endpoint="ws/NeMo/Intf/lan:getMIBs",
         )
-        schedules: dict[str, ParentalSchedule] = {}
-        if not response or not isinstance(response, dict):
-            return schedules
+        return parse_schedules(response)
 
-        data = response.get("data")
-        if not isinstance(data, dict):
-            if "scheduleInfo" in response:
-                data = response
-            else:
-                return schedules
-
-        schedule_list = data.get("scheduleInfo")
-        if not isinstance(schedule_list, list):
-            return schedules
-
-        for item in schedule_list:
-            if not isinstance(item, dict):
-                continue
-            mac = item.get("ID")
-            if not mac:
-                continue
-            rules = item.get("schedule")
-            is_scheduled = bool(isinstance(rules, list) and len(rules) > 0)
-            val = str(item.get("value", "")).lower()
-            override = str(item.get("override", "")).lower()
-            is_blocked = (val == "disable" or override == "disable")
-
-            schedules[mac.upper()] = ParentalSchedule(
-                scheduled=is_scheduled,
-                blocked=is_blocked,
-                rules=rules if isinstance(rules, list) else [],
-                override=item.get("override"),
-                value=item.get("value"),
+    async def _has_schedule(self, mac: str) -> bool:
+        """Return true when the router reports a schedule for this MAC."""
+        try:
+            response = await self._request(
+                service="Scheduler",
+                method="getSchedule",
+                parameters=schedule_query(mac),
+                endpoint="ws",
             )
-
-        return schedules
+        except ExperiaBoxV10AuthenticationError:
+            raise
+        except ExperiaBoxV10ApiError as e:
+            # The router answers with an error when no schedule is stored.
+            # Transport failures propagate: guessing "no schedule" there could
+            # replace a real schedule.
+            _LOGGER.debug("getSchedule for %s returned error: %s", mac, e)
+            return False
+        return schedule_exists(response)
 
     async def set_parental_control(self, mac: str, block: bool) -> None:
         """Set parental control for a device: block or unblock internet access."""
         mac = mac.upper()
         if block:
-            schedule_exists = False
-            try:
-                sched_resp = await self._request(
-                    service="Scheduler",
-                    method="getSchedule",
-                    parameters={"type": "ToD", "ID": mac},
-                    endpoint="ws",
-                )
-                if sched_resp and isinstance(sched_resp, dict) and sched_resp.get("status"):
-                    schedule_exists = True
-            except Exception as e:
-                _LOGGER.debug("getSchedule for %s returned error: %s", mac, e)
-
-            if schedule_exists:
-                await self._request(
-                    service="Scheduler",
-                    method="overrideSchedule",
-                    parameters={"type": "ToD", "ID": mac, "override": "Disable"},
-                    endpoint="ws",
-                )
-            else:
-                await self._request(
-                    service="Scheduler",
-                    method="addSchedule",
-                    parameters={
-                        "type": "ToD",
-                        "info": {
-                            "base": "Weekly",
-                            "def": "Enable",
-                            "ID": mac,
-                            "schedule": [],
-                            "enable": True,
-                            "override": "Disable",
-                        },
-                    },
-                    endpoint="ws",
-                )
+            calls = (block_call(mac, await self._has_schedule(mac)),)
         else:
+            calls = unblock_calls(mac)
+        for method, parameters in calls:
             await self._request(
                 service="Scheduler",
-                method="overrideSchedule",
-                parameters={"type": "ToD", "ID": mac, "override": "Enable"},
-                endpoint="ws",
-            )
-            await self._request(
-                service="Scheduler",
-                method="removeSchedules",
-                parameters={"type": "ToD", "ID": [mac]},
+                method=method,
+                parameters=parameters,
                 endpoint="ws",
             )
 

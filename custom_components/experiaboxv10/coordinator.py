@@ -35,6 +35,11 @@ _PARTIAL_UPDATE_ENDPOINTS = (
     "Wi-Fi status",
     "parental control schedules",
 )
+# Devices, router info and WAN info: the fetches every entity depends on.
+_CORE_ENDPOINT_COUNT = 3
+# Fully failed polls served from the cache before entities become unavailable.
+# Session renewal or a router hiccup can fail a few polls in a row.
+_TOLERATED_FAILED_POLLS = 3
 _PERMISSION_DENIED_DEBUG_ENDPOINTS = {
     "devices",
     "traffic counters",
@@ -63,6 +68,7 @@ class ExperiaBoxV10Data:
     ) -> None:
         """Initialize."""
         self.devices = devices
+        self.devices_by_mac: dict[str, Device] = {device.mac: device for device in devices}
         self.router_info = router_info
         self.wan_info = wan_info
         self.traffic_info = traffic_info
@@ -72,7 +78,8 @@ class ExperiaBoxV10Data:
         self.last_new_device = last_new_device
         self.throughput_down = throughput_down
         self.throughput_up = throughput_up
-        self.parental_schedules = parental_schedules or {}
+        # None until a fetch has succeeded: the schedules are unknown, not empty.
+        self.parental_schedules = parental_schedules
 
 
 class ExperiaBoxV10Coordinator(DataUpdateCoordinator[ExperiaBoxV10Data]):
@@ -101,6 +108,7 @@ class ExperiaBoxV10Coordinator(DataUpdateCoordinator[ExperiaBoxV10Data]):
         self._last_traffic_info: TrafficInfo | None = None
         self._last_traffic_time: float | None = None
         self._known_macs: set[str] | None = None
+        self._failed_polls = 0
         self._last_new_device_time: float | None = None
         self._last_new_device_info: str | None = None
 
@@ -170,8 +178,10 @@ class ExperiaBoxV10Coordinator(DataUpdateCoordinator[ExperiaBoxV10Data]):
         """Track devices and detect newly connected ones."""
         current_macs = {device.mac for device in devices}
         if self._known_macs is None:
-            # First run, just populate known devices
-            self._known_macs = current_macs
+            # First run, just populate known devices. An empty list is not a
+            # baseline: every client would count as new on the next poll.
+            if current_macs:
+                self._known_macs = current_macs
             return False
 
         new_macs = current_macs - self._known_macs
@@ -216,19 +226,41 @@ class ExperiaBoxV10Coordinator(DataUpdateCoordinator[ExperiaBoxV10Data]):
 
     async def _async_update_data(self) -> ExperiaBoxV10Data:
         """Update data via library."""
-        try:
-            _LOGGER.debug("Fetching data from ExperiaBox v10")
-            results = await asyncio.gather(
-                self.api.get_devices(self.track_wired_devices),
-                self.api.get_router_info(),
-                self.api.get_wan_info(),
-                self.api.get_traffic_info(),
-                self.api.get_guest_wifi_enabled(),
-                self.api.get_wifi_enabled(),
-                self.api.get_parental_control_schedules(),
-                return_exceptions=True,
-            )
+        _LOGGER.debug("Fetching data from ExperiaBox v10")
+        results = await asyncio.gather(
+            self.api.get_devices(self.track_wired_devices),
+            self.api.get_router_info(),
+            self.api.get_wan_info(),
+            self.api.get_traffic_info(),
+            self.api.get_guest_wifi_enabled(),
+            self.api.get_wifi_enabled(),
+            self.api.get_parental_control_schedules(),
+            return_exceptions=True,
+        )
 
+        # Cached values cover a partial failure. When every core fetch keeps
+        # failing the router is unreachable, and serving the cache would keep
+        # stale states.
+        core_results = results[:_CORE_ENDPOINT_COUNT]
+        # A core fetch failing for any reason other than a denied endpoint may
+        # be an expired session in a form the API did not recognise. All calls
+        # of this poll are finished, so log in again for the next one.
+        if any(
+            isinstance(result, Exception)
+            and not isinstance(result, ExperiaBoxV10PermissionDeniedError)
+            for result in core_results
+        ):
+            self.api.reset_session()
+        if all(isinstance(result, Exception) for result in core_results):
+            self._failed_polls += 1
+        else:
+            self._failed_polls = 0
+        if self.data is not None and self._failed_polls > _TOLERATED_FAILED_POLLS:
+            raise UpdateFailed(
+                f"Error communicating with ExperiaBox: {core_results[0]}"
+            ) from core_results[0]
+
+        try:
             # Unpack results with fallback to previous data on partial failures
             # Raise exception on first run only for critical components
             if isinstance(results[0], Exception):
@@ -270,7 +302,7 @@ class ExperiaBoxV10Coordinator(DataUpdateCoordinator[ExperiaBoxV10Data]):
                 wifi_enabled = results[5]
 
             if isinstance(results[6], Exception):
-                parental_schedules = self.data.parental_schedules if self.data else {}
+                parental_schedules = self.data.parental_schedules if self.data else None
             else:
                 parental_schedules = results[6]
 
@@ -301,7 +333,7 @@ class ExperiaBoxV10Coordinator(DataUpdateCoordinator[ExperiaBoxV10Data]):
             else:
                 throughput_down = 0.0
                 throughput_up = 0.0
-            new_device_detected = self._detect_new_devices(current_time, devices) if devices else False
+            new_device_detected = self._detect_new_devices(current_time, devices)
 
             return ExperiaBoxV10Data(
                 devices,

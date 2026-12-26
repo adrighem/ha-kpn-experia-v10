@@ -13,7 +13,7 @@ This integration wrangles your ZTE H369A (Experia Box v10) into Home Assistant. 
 ## 🚀 What it does
 
 *   **Who's home?** Tracks all connected devices (wired and wireless) using robust network topology traversal. Optionally disable device tracking if you only want router metrics and controls.
-*   **Parental Control:** Monitors device internet access schedules and lets you block or unblock internet access for individual connected devices with dedicated switches.
+*   **Parental Control:** Monitors device internet access schedules and lets you block or unblock internet access for individual connected devices with dedicated switches. A switch shows an unknown state until the schedules have been read from the router at least once (some firmware denies access to them).
 *   **Speed & Greed:** Monitors real-time download/upload speeds and total data consumption.
 *   **Vitals:** Keeps an eye on your External IP, WAN link status, active client count, and router uptime.
 *   **Intruder Alert:** Triggers a diagnostic sensor when a wild new device appears on your network.
@@ -49,7 +49,20 @@ Forget YAML. This is the future.
 Each scanner entity exposes `ip` (preferring IPv4), `ip_assignment`
 (`dynamic`, `reserved`, `static`, or `unknown`) and `connection_type`
 (`ethernet`, `wifi`, or `unknown`). Guest Wi-Fi is reported as `wifi`.
+The router only knows its own link to a client. A Wi-Fi client behind an
+access point of another brand, connected to the router by cable, is therefore
+reported as `ethernet`; enable the option to track wired devices to track it.
+Wi-Fi clients behind an extra access point or mesh node are recognised through
+the name of the virtual access point (such as `vap5g0priv`) in their link.
+Wi-Fi clients can also have `wifi_band` (`2.4GHz`, `5GHz`, or `6GHz`); the
+attribute is omitted when the router does not report the band or the client is
+not on Wi-Fi.
 DHCP reservations are cached for five minutes. If their lookup fails, DHCP
 assignment is `unknown` until the next successful refresh; device discovery
 continues. Disconnected clients retain the metadata reported by the router,
 which describes their last known connection rather than a current link.
+
+If the router answers only part of a device query, the previous device list
+is kept rather than marking connected clients as away. If the router cannot be
+reached for more than three polls in a row, the entities become unavailable
+until it responds again.

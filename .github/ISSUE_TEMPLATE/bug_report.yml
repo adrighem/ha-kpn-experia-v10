@@ -1,0 +1,63 @@
+name: Bug report
+description: Something in the Experia Box v10 integration does not work as expected.
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Before you paste anything, please remove MAC addresses, IP addresses, serial numbers and passwords.
+
+        To enable debug logging, add this to `configuration.yaml`, restart Home Assistant and reproduce the problem:
+
+        ```yaml
+        logger:
+          default: warning
+          logs:
+            custom_components.experiaboxv10: debug
+        ```
+
+  - type: input
+    id: integration_version
+    attributes:
+      label: Integration version
+      placeholder: "3.5.0"
+    validations:
+      required: true
+
+  - type: input
+    id: ha_version
+    attributes:
+      label: Home Assistant version
+      placeholder: "2026.12.1"
+    validations:
+      required: true
+
+  - type: input
+    id: router_firmware
+    attributes:
+      label: Router model and firmware version
+      placeholder: "Experia Box v10, V10.C.26.06.12"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+
+  - type: textarea
+    id: debug_log
+    attributes:
+      label: Debug log (sanitized)
+      description: Remove MAC addresses, IP addresses, serial numbers and passwords first.
+      render: text
+
+  - type: textarea
+    id: router_record
+    attributes:
+      label: Router record (sanitized)
+      description: Only for device tracking problems. The router's raw entry for the affected device, with addresses and serial numbers removed.
+      render: json

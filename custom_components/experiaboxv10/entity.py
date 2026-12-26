@@ -5,6 +5,7 @@ from __future__ import annotations
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .api import Device
 from .const import DOMAIN
 from .coordinator import ExperiaBoxV10Coordinator
 
@@ -36,3 +37,17 @@ class ExperiaBoxV10Entity(CoordinatorEntity[ExperiaBoxV10Coordinator]):
     def router_unique_id(self) -> str:
         """Return this entity's stable router unique ID."""
         return self._router_unique_id
+
+
+class ExperiaBoxV10ClientEntity(ExperiaBoxV10Entity):
+    """Base class for entities that represent one client of the router."""
+
+    def __init__(self, coordinator: ExperiaBoxV10Coordinator, mac: str) -> None:
+        """Initialize the client entity."""
+        super().__init__(coordinator)
+        self._mac = mac
+
+    @property
+    def _device(self) -> Device | None:
+        """Helper to get device from coordinator."""
+        return self.coordinator.data.devices_by_mac.get(self._mac)

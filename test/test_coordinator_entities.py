@@ -4,12 +4,20 @@ from unittest.mock import MagicMock, AsyncMock, patch
 import pytest
 from datetime import timedelta
 
+from homeassistant.helpers.update_coordinator import UpdateFailed
+
+from custom_components.experiaboxv10.const import DOMAIN
 from custom_components.experiaboxv10.coordinator import (
+    _TOLERATED_FAILED_POLLS,
     ExperiaBoxV10Coordinator,
     ExperiaBoxV10Data,
 )
-from custom_components.experiaboxv10.device_tracker import ExperiaBoxV10DeviceScannerEntity
+from custom_components.experiaboxv10.device_tracker import (
+    ExperiaBoxV10DeviceScannerEntity,
+    async_setup_entry as tracker_setup_entry,
+)
 from custom_components.experiaboxv10.api import (
+    ExperiaBoxV10ApiError,
     ExperiaBoxV10PermissionDeniedError,
     Device,
     ParentalSchedule,
@@ -80,19 +88,31 @@ async def test_coordinator_preserves_devices_on_update_failure(coordinator):
         mock_wan_info,
         mock_traffic_info,
         True,
-        True,
+        False,
     )
+    new_router_info = mock_router_info._replace(uptime=130)
+    new_wan_info = WanInfo("192.0.2.20", True, "Up")
+    new_traffic_info = TrafficInfo(5000, 6000, 50, 60)
+    new_parental = {"MAC1": ParentalSchedule(scheduled=True, blocked=True)}
 
     coordinator.api.get_devices = AsyncMock(side_effect=Exception("device failure"))
-    coordinator.api.get_router_info = AsyncMock(return_value=mock_router_info)
-    coordinator.api.get_wan_info = AsyncMock(return_value=mock_wan_info)
-    coordinator.api.get_traffic_info = AsyncMock(return_value=mock_traffic_info)
+    coordinator.api.get_router_info = AsyncMock(return_value=new_router_info)
+    coordinator.api.get_wan_info = AsyncMock(return_value=new_wan_info)
+    coordinator.api.get_traffic_info = AsyncMock(return_value=new_traffic_info)
     coordinator.api.get_guest_wifi_enabled = AsyncMock(return_value=False)
     coordinator.api.get_wifi_enabled = AsyncMock(return_value=True)
+    coordinator.api.get_parental_control_schedules = AsyncMock(return_value=new_parental)
 
     data = await coordinator._async_update_data()
 
     assert data.devices == old_devices
+    assert data.router_info == new_router_info
+    assert data.wan_info == new_wan_info
+    assert data.traffic_info == new_traffic_info
+    assert data.guest_wifi_enabled is False
+    assert data.wifi_enabled is True
+    assert data.parental_schedules == new_parental
+    assert coordinator._failed_polls == 0
     coordinator.data = data
     entity = ExperiaBoxV10DeviceScannerEntity(coordinator, "MAC1")
     assert entity.extra_state_attributes == {
@@ -424,7 +444,7 @@ async def test_coordinator_logs_parental_permission_denied_at_debug(coordinator,
     with caplog.at_level(logging.DEBUG, logger="custom_components.experiaboxv10.coordinator"):
         data = await coordinator._async_update_data()
 
-    assert data.parental_schedules == {}
+    assert data.parental_schedules is None
     assert "Optional update unavailable for parental control schedules" in caplog.text
     assert "Partial update failure" not in caplog.text
 
@@ -447,5 +467,234 @@ async def test_device_tracker_disabled_tracking(hass, entry, coordinator):
     def mock_add_entities(entities):
         added_entities.extend(entities)
 
+    hass.data = {DOMAIN: {entry.entry_id: coordinator}}
     await dt_async_setup_entry(hass, entry, mock_add_entities)
+    coordinator.async_update_listeners()
     assert len(added_entities) == 0
+
+
+def _seed(coordinator, devices):
+    router_info = RouterInfo("H369A", "V1.0", "V10.C.26.04", "SN1", 100)
+    wan_info = WanInfo("8.8.8.8", True, "Up")
+    traffic_info = TrafficInfo(1000, 2000, 10, 20)
+    coordinator.api.get_devices = AsyncMock(return_value=devices)
+    coordinator.api.get_router_info = AsyncMock(return_value=router_info)
+    coordinator.api.get_wan_info = AsyncMock(return_value=wan_info)
+    coordinator.api.get_traffic_info = AsyncMock(return_value=traffic_info)
+    coordinator.api.get_guest_wifi_enabled = AsyncMock(return_value=False)
+    coordinator.api.get_wifi_enabled = AsyncMock(return_value=True)
+
+
+def _fail_all(coordinator: ExperiaBoxV10Coordinator) -> None:
+    for name in ("get_devices", "get_router_info", "get_wan_info", "get_traffic_info",
+                 "get_guest_wifi_enabled", "get_wifi_enabled",
+                 "get_parental_control_schedules"):
+        setattr(coordinator.api, name, AsyncMock(side_effect=OSError("router down")))
+
+
+@pytest.mark.asyncio
+async def test_coordinator_fails_update_when_router_is_unreachable(coordinator):
+    """Cached data must not mask a total outage after the first poll."""
+    _seed(coordinator, [Device("MAC1", "Name1", "1.1.1.1", True)])
+    coordinator.data = await coordinator._async_update_data()
+
+    cached = coordinator.data
+    _fail_all(coordinator)
+
+    # Up to the tolerated number of fully failed polls is served from the cache.
+    for _ in range(_TOLERATED_FAILED_POLLS):
+        assert (await coordinator._async_update_data()).devices == cached.devices
+    with pytest.raises(
+        UpdateFailed, match="Error communicating with ExperiaBox: router down"
+    ) as excinfo:
+        await coordinator._async_update_data()
+    assert isinstance(excinfo.value.__cause__, OSError)
+
+    # A successful poll resets the tolerance.
+    _seed(coordinator, [])
+    coordinator.api.get_parental_control_schedules = AsyncMock(return_value={})
+    coordinator.data = await coordinator._async_update_data()
+    assert coordinator._failed_polls == 0
+    _fail_all(coordinator)
+    for _ in range(_TOLERATED_FAILED_POLLS):
+        await coordinator._async_update_data()
+    with pytest.raises(UpdateFailed):
+        await coordinator._async_update_data()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failing", ["get_devices", "get_router_info", "get_wan_info"]
+)
+async def test_coordinator_first_poll_raises_on_core_failure(
+    coordinator: ExperiaBoxV10Coordinator, failing: str
+) -> None:
+    """Without cached data a single failing core fetch fails the update."""
+    _seed(coordinator, [])
+    setattr(coordinator.api, failing, AsyncMock(side_effect=OSError("router down")))
+
+    with pytest.raises(UpdateFailed, match="router down") as excinfo:
+        await coordinator._async_update_data()
+    assert isinstance(excinfo.value.__cause__, OSError)
+
+
+@pytest.mark.asyncio
+async def test_new_device_alert_survives_empty_device_list(coordinator):
+    """An empty poll neither ends an active alert nor becomes the baseline."""
+    _seed(coordinator, [])
+    with patch("time.monotonic", return_value=100.0):
+        coordinator.data = await coordinator._async_update_data()
+    assert coordinator._known_macs is None
+
+    coordinator.api.get_devices = AsyncMock(return_value=[Device("MAC1", "Device1", "1.1.1.1", True)])
+    with patch("time.monotonic", return_value=130.0):
+        coordinator.data = await coordinator._async_update_data()
+    assert coordinator.data.new_device_detected is False
+
+    coordinator.api.get_devices = AsyncMock(return_value=[
+        Device("MAC1", "Device1", "1.1.1.1", True),
+        Device("MAC2", "NewDevice", "1.1.1.2", True),
+    ])
+    with patch("time.monotonic", return_value=160.0):
+        coordinator.data = await coordinator._async_update_data()
+    assert coordinator.data.new_device_detected is True
+
+    coordinator.api.get_devices = AsyncMock(return_value=[])
+    with patch("time.monotonic", return_value=190.0):
+        data = await coordinator._async_update_data()
+    assert data.devices == []
+    assert data.new_device_detected is True
+    assert data.last_new_device == "NewDevice (MAC2)"
+    assert coordinator._known_macs == {"MAC1", "MAC2"}
+
+
+MAC_1 = "02:00:00:00:00:01"
+MAC_2 = "02:00:00:00:00:02"
+
+
+def _data(devices: list[Device]) -> ExperiaBoxV10Data:
+    return ExperiaBoxV10Data(
+        devices,
+        RouterInfo("H369A", "V1.0", "V10.C.26.04", "SN1", 100),
+        WanInfo("192.0.2.254", True, "Up"),
+        TrafficInfo(1000, 2000, 10, 20),
+    )
+
+
+@pytest.mark.asyncio
+async def test_device_tracker_setup_adds_each_device_once(
+    hass: MagicMock, entry: MagicMock, coordinator: ExperiaBoxV10Coordinator
+) -> None:
+    """Setup adds known devices, and the listener adds later ones exactly once."""
+    first = Device(MAC_1, "Phone", "192.0.2.1", True)
+    second = Device(MAC_2, "Laptop", "192.0.2.2", True)
+    coordinator.data = _data([first])
+    hass.data = {DOMAIN: {entry.entry_id: coordinator}}
+    batches: list[list[str]] = []
+
+    await tracker_setup_entry(
+        hass, entry, lambda new: batches.append([e.mac_address for e in new])
+    )
+    assert batches == [[MAC_1]]
+
+    coordinator.async_update_listeners()
+    assert batches == [[MAC_1]]
+
+    coordinator.data = _data([first, second])
+    coordinator.async_update_listeners()
+    coordinator.async_update_listeners()
+    assert batches == [[MAC_1], [MAC_2]]
+
+    # A device that leaves and returns keeps its original entity.
+    coordinator.data = _data([second])
+    coordinator.async_update_listeners()
+    coordinator.data = _data([first, second])
+    coordinator.async_update_listeners()
+    assert batches == [[MAC_1], [MAC_2]]
+
+    # The unsubscribe callable is handed to the config entry.
+    entry.async_on_unload.assert_called_once()
+    entry.async_on_unload.call_args.args[0]()
+    coordinator.data = _data([Device("02:00:00:00:00:03", "TV", "192.0.2.3", True)])
+    coordinator.async_update_listeners()
+    assert batches == [[MAC_1], [MAC_2]]
+
+
+def test_tracker_inactive_device_is_disconnected_with_attributes(
+    coordinator: ExperiaBoxV10Coordinator,
+) -> None:
+    """A listed but inactive device is not connected and keeps its attributes."""
+    coordinator.data = _data(
+        [Device(MAC_1, "Phone", "192.0.2.1", False, "dhcp", "wifi")]
+    )
+
+    entity = ExperiaBoxV10DeviceScannerEntity(coordinator, MAC_1)
+
+    assert entity.is_connected is False
+    assert entity.name == "Phone"
+    attributes = entity.extra_state_attributes
+    assert attributes["ip"] == "192.0.2.1"
+    assert attributes["ip_assignment"] == "dhcp"
+    assert attributes["connection_type"] == "wifi"
+
+
+def test_tracker_device_disappearing_from_data(
+    coordinator: ExperiaBoxV10Coordinator,
+) -> None:
+    """An existing entity falls back cleanly when its device is no longer listed."""
+    coordinator.data = _data([Device(MAC_1, "Phone", "192.0.2.1", True)])
+    entity = ExperiaBoxV10DeviceScannerEntity(coordinator, MAC_1)
+    assert entity.is_connected is True
+    assert entity.name == "Phone"
+
+    coordinator.data = _data([])
+
+    assert entity.is_connected is False
+    assert entity.name == MAC_1
+    assert entity.extra_state_attributes == {}
+
+
+def test_data_indexes_devices_by_mac() -> None:
+    """The lookup table holds every listed device and leaves the list intact."""
+    devices = [
+        Device(MAC_1, "Phone", "192.0.2.1", True),
+        Device(MAC_2, "Laptop", "192.0.2.2", True),
+    ]
+
+    data = _data(devices)
+
+    assert data.devices == devices
+    assert data.devices_by_mac == {MAC_1: devices[0], MAC_2: devices[1]}
+    assert data.parental_schedules is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["get_devices", "get_router_info", "get_wan_info"])
+@pytest.mark.parametrize("error,login_kept", [
+    (ExperiaBoxV10ApiError("Router API returned error 42"), False),
+    (OSError("router down"), False),
+    (ExperiaBoxV10PermissionDeniedError("denied"), True),
+])
+async def test_core_failure_forces_new_login_for_next_poll(coordinator, failing, error, login_kept):
+    """An unrecognised core failure may be an expired session; a denied endpoint is not."""
+    _seed(coordinator, [Device("MAC1", "Name1", "1.1.1.1", True)])
+    coordinator.data = await coordinator._async_update_data()
+    coordinator.api._context_id = "current"
+
+    setattr(coordinator.api, failing, AsyncMock(side_effect=error))
+    await coordinator._async_update_data()
+
+    assert (coordinator.api._context_id == "current") is login_kept
+
+
+@pytest.mark.asyncio
+async def test_optional_failure_keeps_login(coordinator):
+    """A failing optional fetch never costs the shared login."""
+    _seed(coordinator, [Device("MAC1", "Name1", "1.1.1.1", True)])
+    coordinator.data = await coordinator._async_update_data()
+    coordinator.api._context_id = "current"
+
+    coordinator.api.get_traffic_info = AsyncMock(side_effect=ExperiaBoxV10ApiError("error 42"))
+    await coordinator._async_update_data()
+
+    assert coordinator.api._context_id == "current"
