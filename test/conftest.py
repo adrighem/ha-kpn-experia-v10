@@ -147,21 +147,33 @@ class DataUpdateCoordinator:
         self.name = name
         self.update_interval = update_interval
         self.data = None
+        self.last_update_success = True
+        self._listeners: list = []
     def __class_getitem__(cls, _):
         return cls
     async def async_config_entry_first_refresh(self):
         pass
     def async_add_listener(self, listener):
-        return lambda: None
+        self._listeners.append(listener)
+        return lambda: self._listeners.remove(listener)
+    def async_update_listeners(self) -> None:
+        for listener in list(self._listeners):
+            listener()
     async def async_request_refresh(self):
         pass
 
 homeassistant.helpers.update_coordinator.DataUpdateCoordinator = DataUpdateCoordinator
-homeassistant.helpers.update_coordinator.UpdateFailed = Exception
+
+class UpdateFailed(Exception):
+    pass
+homeassistant.helpers.update_coordinator.UpdateFailed = UpdateFailed
 
 class CoordinatorEntity:
     def __init__(self, coordinator):
         self.coordinator = coordinator
+    @property
+    def available(self) -> bool:
+        return self.coordinator.last_update_success
     def __class_getitem__(cls, _):
         return cls
 homeassistant.helpers.update_coordinator.CoordinatorEntity = CoordinatorEntity

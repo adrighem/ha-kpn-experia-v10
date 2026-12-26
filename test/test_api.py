@@ -1,6 +1,8 @@
 """Test the ExperiaBox v10 API."""
+import asyncio
 from json import JSONDecodeError
 from unittest.mock import MagicMock, AsyncMock, patch
+from aiohttp import ClientConnectionError, ClientResponseError
 import pytest
 from custom_components.experiaboxv10.api import (
     ExperiaBoxV10Api,
@@ -169,7 +171,6 @@ async def test_get_guest_wifi_enabled_falls_back_to_radio(api, mock_session):
         status=200,
         json_data={"errors": [{"error": "196618"}]},
     )
-    mock_login_resp_2 = create_mock_response(status=200, json_data={"data": {"contextID": "def"}})
     mock_radio_resp = create_mock_response(
         status=200,
         json_data={
@@ -182,14 +183,13 @@ async def test_get_guest_wifi_enabled_falls_back_to_radio(api, mock_session):
     mock_session.post.side_effect = [
         mock_login_resp_1,
         mock_guest_error_resp,
-        mock_login_resp_2,
         mock_radio_resp,
     ]
 
     enabled = await api.get_guest_wifi_enabled()
 
     assert enabled is False
-    request_payload = mock_session.post.call_args_list[3].kwargs["json"]
+    request_payload = mock_session.post.call_args_list[2].kwargs["json"]
     assert request_payload["service"] == "sah.Device.WiFi.Radio"
     assert request_payload["method"] == "get"
 
@@ -201,7 +201,6 @@ async def test_get_guest_wifi_enabled_radio_fallback_handles_196618(api, mock_se
         status=200,
         json_data={"errors": [{"error": "196618"}]},
     )
-    mock_login_resp_2 = create_mock_response(status=200, json_data={"data": {"contextID": "def"}})
     mock_data_resp = create_mock_response(
         status=200,
         json_data={
@@ -214,7 +213,6 @@ async def test_get_guest_wifi_enabled_radio_fallback_handles_196618(api, mock_se
     mock_session.post.side_effect = [
         mock_login_resp_1,
         mock_guest_error_resp,
-        mock_login_resp_2,
         mock_data_resp,
     ]
 
@@ -246,7 +244,6 @@ async def test_set_guest_wifi_falls_back_to_radio(api, mock_session):
         status=200,
         json_data={"errors": [{"error": "196618"}]},
     )
-    mock_login_resp_2 = create_mock_response(status=200, json_data={"data": {"contextID": "def"}})
     mock_radio_get_resp = create_mock_response(
         status=200,
         json_data={
@@ -260,15 +257,14 @@ async def test_set_guest_wifi_falls_back_to_radio(api, mock_session):
     mock_session.post.side_effect = [
         mock_login_resp_1,
         mock_guest_error_resp,
-        mock_login_resp_2,
         mock_radio_get_resp,
         mock_radio_set_resp,
     ]
 
     await api.set_guest_wifi(True)
 
-    radio_get_payload = mock_session.post.call_args_list[3].kwargs["json"]
-    radio_set_payload = mock_session.post.call_args_list[4].kwargs["json"]
+    radio_get_payload = mock_session.post.call_args_list[2].kwargs["json"]
+    radio_set_payload = mock_session.post.call_args_list[3].kwargs["json"]
     assert radio_get_payload["service"] == "sah.Device.WiFi.Radio"
     assert radio_get_payload["method"] == "get"
     assert radio_set_payload == {
@@ -730,3 +726,194 @@ async def test_set_device_name(api):
     await api.set_device_name("AA:BB:CC:DD:EE:01", "New Name")
     assert api._request.call_count == 1
 
+
+def login_response(context_id: str) -> MagicMock:
+    """Create a login response issuing the given context and a matching cookie."""
+    return create_mock_response(
+        json_data={"data": {"contextID": context_id}},
+        headers={"set-cookie": f"sid={context_id}; Path=/"},
+    )
+
+def error_response(error: str) -> MagicMock:
+    """Create a response carrying a router application error."""
+    return create_mock_response(json_data={"errors": [{"error": error}]})
+
+def login_count(mock_session: MagicMock) -> int:
+    """Count the createContext requests sent through the session."""
+    return sum(
+        call.kwargs["json"]["method"] == "createContext"
+        for call in mock_session.post.call_args_list
+    )
+
+@pytest.mark.asyncio
+async def test_application_error_keeps_shared_context(api, mock_session):
+    """Test a plain router error does not force the next call to log in again."""
+    mock_session.post.side_effect = [
+        login_response("abc"),
+        error_response("9003"),
+        create_mock_response(json_data={"status": True}),
+    ]
+
+    with pytest.raises(ExperiaBoxV10ApiError):
+        await api._request("NMC.Guest", "get", endpoint="ws")
+
+    assert (api._context_id, api._cookie) == ("abc", "sid=abc")
+    await api._request("NMC", "get", endpoint="ws")
+    assert login_count(mock_session) == 1
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "service",
+    [
+        "Devices.Device.guest",
+        "DHCPv4.Server.Pool.default",
+        "NeMo.Intf.eth0",
+        "NMC.Wifi",
+        "Scheduler",
+    ],
+)
+async def test_optional_services_keep_context_on_permission_denied(
+    api, mock_session, service
+):
+    """Test error 13 on every optional service leaves the login untouched."""
+    mock_session.post.side_effect = [login_response("abc"), error_response("13")]
+
+    with pytest.raises(ExperiaBoxV10PermissionDeniedError):
+        await api._request(service, "get", endpoint="ws")
+
+    assert (api._context_id, api._cookie) == ("abc", "sid=abc")
+    assert login_count(mock_session) == 1
+
+@pytest.mark.asyncio
+async def test_auth_error_clears_context_and_retries_once(api, mock_session):
+    """Test an auth error causes exactly one new login and one retry."""
+    mock_session.post.side_effect = [
+        login_response("abc"),
+        error_response("196614"),
+        login_response("def"),
+        error_response("196614"),
+    ]
+
+    with pytest.raises(ExperiaBoxV10AuthenticationError):
+        await api._request("NMC", "get", endpoint="ws")
+
+    assert (api._context_id, api._cookie) == (None, None)
+    assert login_count(mock_session) == 2
+    assert mock_session.post.call_count == 4
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ClientConnectionError("unreachable"),
+        ClientResponseError(MagicMock(), (), status=500),
+        TimeoutError(),
+        OSError("network down"),
+        RuntimeError("unexpected"),
+    ],
+)
+async def test_transport_error_clears_context(api, mock_session, failure):
+    """Test transport failures drop the context, so the next call logs in."""
+    mock_session.post.side_effect = [
+        login_response("abc"),
+        failure,
+        login_response("def"),
+        create_mock_response(json_data={"status": True}),
+    ]
+
+    with pytest.raises(type(failure)):
+        await api._request("NMC", "get", endpoint="ws")
+
+    assert (api._context_id, api._cookie) == (None, None)
+    await api._request("NMC", "get", endpoint="ws")
+    assert api._context_id == "def"
+    assert login_count(mock_session) == 2
+
+def held_back(outcome: MagicMock | Exception) -> tuple[MagicMock, asyncio.Event, asyncio.Event]:
+    """Create a response that answers, or fails, only once it is released."""
+    sent, release = asyncio.Event(), asyncio.Event()
+    response = create_mock_response()
+
+    async def enter(*_args: object) -> MagicMock:
+        sent.set()
+        await release.wait()
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    response.__aenter__ = AsyncMock(side_effect=enter)
+    return response, sent, release
+
+@pytest.mark.asyncio
+async def test_late_auth_failure_keeps_renewed_context(api, mock_session):
+    """Test a stale request cannot discard the context another call renewed."""
+    late, sent, release = held_back(create_mock_response(status=401))
+    mock_session.post.side_effect = [
+        login_response("abc"),
+        late,
+        create_mock_response(status=401),
+        login_response("def"),
+        create_mock_response(json_data={"status": "first"}),
+        create_mock_response(json_data={"status": "late"}),
+    ]
+
+    late_call = asyncio.create_task(api._request("NMC", "get", endpoint="ws"))
+    await sent.wait()
+    assert await api._request("NMC", "get", endpoint="ws") == {"status": "first"}
+    release.set()
+
+    assert await late_call == {"status": "late"}
+    assert api._context_id == "def"
+    assert mock_session.post.call_args.kwargs["headers"]["X-Context"] == "def"
+    assert login_count(mock_session) == 2
+
+@pytest.mark.asyncio
+async def test_late_transport_failure_keeps_renewed_context(api, mock_session):
+    """Test a stale connection error leaves the renewed context in place."""
+    late, sent, release = held_back(ClientConnectionError("reset"))
+    mock_session.post.side_effect = [
+        login_response("abc"),
+        late,
+        create_mock_response(status=401),
+        login_response("def"),
+        create_mock_response(json_data={"status": True}),
+    ]
+
+    late_call = asyncio.create_task(api._request("NMC", "get", endpoint="ws"))
+    await sent.wait()
+    await api._request("NMC", "get", endpoint="ws")
+    release.set()
+
+    with pytest.raises(ClientConnectionError):
+        await late_call
+    assert (api._context_id, api._cookie) == ("def", "sid=def")
+
+@pytest.mark.asyncio
+async def test_request_sends_the_context_it_logged_in_with(api, mock_session):
+    """Test a clear while the login response closes cannot blank the headers."""
+    login = login_response("abc")
+
+    async def clear_while_closing(*_args: object) -> None:
+        api._clear_context()
+
+    login.__aexit__ = AsyncMock(side_effect=clear_while_closing)
+    mock_session.post.side_effect = [
+        login,
+        create_mock_response(json_data={"status": True}),
+    ]
+
+    await api._request("NMC", "get", endpoint="ws")
+
+    headers = mock_session.post.call_args.kwargs["headers"]
+    assert (headers["X-Context"], headers["Cookie"]) == ("abc", "sid=abc")
+
+
+@pytest.mark.asyncio
+async def test_block_does_not_guess_schedule_state_on_transport_error(api):
+    """A failed schedule lookup must not lead to overwriting a real schedule."""
+    api._request = AsyncMock(side_effect=OSError("router unreachable"))
+
+    with pytest.raises(OSError):
+        await api.set_parental_control("02:00:00:00:00:01", block=True)
+
+    assert [call.kwargs["method"] for call in api._request.call_args_list] == ["getSchedule"]

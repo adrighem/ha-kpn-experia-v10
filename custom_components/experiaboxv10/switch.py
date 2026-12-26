@@ -12,10 +12,10 @@ from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .api import Device, ExperiaBoxV10Api
+from .api import ExperiaBoxV10Api
 from .const import DOMAIN
 from .coordinator import ExperiaBoxV10Coordinator, ExperiaBoxV10Data
-from .entity import ExperiaBoxV10Entity
+from .entity import ExperiaBoxV10ClientEntity, ExperiaBoxV10Entity
 
 
 @dataclass(kw_only=True, frozen=True)
@@ -116,7 +116,7 @@ class ExperiaBoxV10Switch(ExperiaBoxV10Entity, SwitchEntity):
         await self.coordinator.async_request_refresh()
 
 
-class ExperiaBoxV10DeviceInternetAccessSwitch(ExperiaBoxV10Entity, SwitchEntity):
+class ExperiaBoxV10DeviceInternetAccessSwitch(ExperiaBoxV10ClientEntity, SwitchEntity):
     """Represent an ExperiaBox v10 per-device internet access switch."""
 
     _attr_icon = "mdi:web"
@@ -124,17 +124,8 @@ class ExperiaBoxV10DeviceInternetAccessSwitch(ExperiaBoxV10Entity, SwitchEntity)
 
     def __init__(self, coordinator: ExperiaBoxV10Coordinator, mac: str) -> None:
         """Initialize the device internet access switch."""
-        super().__init__(coordinator)
-        self._mac = mac
+        super().__init__(coordinator, mac)
         self._attr_unique_id = f"{self.router_unique_id}_{mac}_internet_access"
-
-    @property
-    def _device(self) -> Device | None:
-        """Helper to get device from coordinator."""
-        for device in self.coordinator.data.devices:
-            if device.mac == self._mac:
-                return device
-        return None
 
     @property
     def name(self) -> str:
@@ -144,9 +135,12 @@ class ExperiaBoxV10DeviceInternetAccessSwitch(ExperiaBoxV10Entity, SwitchEntity)
         return f"{device_name} Internet Access"
 
     @property
-    def is_on(self) -> bool:
-        """Return true if internet access is allowed (not blocked)."""
-        sched = self.coordinator.data.parental_schedules.get(self._mac.upper())
+    def is_on(self) -> bool | None:
+        """Return true if internet access is allowed, None if unknown."""
+        schedules = self.coordinator.data.parental_schedules
+        if schedules is None:
+            return None
+        sched = schedules.get(self._mac.upper())
         if sched is not None:
             return not sched.blocked
         return True
@@ -154,7 +148,10 @@ class ExperiaBoxV10DeviceInternetAccessSwitch(ExperiaBoxV10Entity, SwitchEntity)
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return the state attributes."""
-        sched = self.coordinator.data.parental_schedules.get(self._mac.upper())
+        schedules = self.coordinator.data.parental_schedules
+        if schedules is None:
+            return {"mac": self._mac, "scheduled": None}
+        sched = schedules.get(self._mac.upper())
         if sched is not None:
             return {
                 "mac": self._mac,
