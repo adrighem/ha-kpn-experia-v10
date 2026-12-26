@@ -1,5 +1,24 @@
 # Changelog
 
+## [3.6.0](https://github.com/adrighem/ha-kpn-experia-v10/compare/v3.5.0...v3.6.0) (2026-12-26)
+
+
+### Features
+
+* **device_tracker:** recognise Wi-Fi clients behind KPN access points and expose `wifi_band` ([e9f4dee](https://github.com/adrighem/ha-kpn-experia-v10/commit/e9f4deea98a0880abe682a3d6f893dac027ba890))
+* **device_tracker:** recognise Wi-Fi clients behind KPN access points, harden device discovery ([460925c](https://github.com/adrighem/ha-kpn-experia-v10/commit/460925c9ecf6a52feaa52d410568002949721352))
+
+
+### Bug Fixes
+
+* **device_tracker:** apply the wired filter after merging duplicate records, so a second record cannot bypass it ([e9f4dee](https://github.com/adrighem/ha-kpn-experia-v10/commit/e9f4deea98a0880abe682a3d6f893dac027ba890))
+* **device_tracker:** keep the previous device list when the router answers only part of a device query ([e9f4dee](https://github.com/adrighem/ha-kpn-experia-v10/commit/e9f4deea98a0880abe682a3d6f893dac027ba890))
+* **device_tracker:** since 3.5.0 clients behind access points of another brand read `ethernet`, enable "track wired devices" to keep tracking them ([e9f4dee](https://github.com/adrighem/ha-kpn-experia-v10/commit/e9f4deea98a0880abe682a3d6f893dac027ba890))
+* keep the router login on errors unrelated to authentication, and never discard a login that was just renewed ([e9f4dee](https://github.com/adrighem/ha-kpn-experia-v10/commit/e9f4deea98a0880abe682a3d6f893dac027ba890))
+* mark entities unavailable when the router is unreachable for more than three polls ([e9f4dee](https://github.com/adrighem/ha-kpn-experia-v10/commit/e9f4deea98a0880abe682a3d6f893dac027ba890))
+* stop the optional DHCP reservation lookup from resetting the login or delaying device discovery ([e9f4dee](https://github.com/adrighem/ha-kpn-experia-v10/commit/e9f4deea98a0880abe682a3d6f893dac027ba890))
+* **switch:** report parental control as unknown until schedules were fetched, and do not replace a schedule when its lookup fails ([e9f4dee](https://github.com/adrighem/ha-kpn-experia-v10/commit/e9f4deea98a0880abe682a3d6f893dac027ba890)), closes [#21](https://github.com/adrighem/ha-kpn-experia-v10/issues/21)
+
 ## [3.5.0](https://github.com/adrighem/ha-kpn-experia-v10/compare/v3.4.0...v3.5.0) (2026-12-04)
 
 
