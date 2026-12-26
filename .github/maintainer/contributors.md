@@ -13,6 +13,16 @@
 - Confirmed `v3.2.4` keeps the router connection active, then reported a follow-up uptime graph dip to `0` around reconnect.
 - Signal quality: actionable real-device report, but exact expired-session payload/logs are still unknown.
 
+## Rob801801
+
+- Proposed `ISSUE:16` and delivered `PR:18` (device tracker `ip_assignment` and `connection_type`), released in `v3.5.0`.
+- Signal quality: thorough proposal, live-router validation, synthetic test fixtures, honest about untested paths.
+
+## Paul9471
+
+- Reported `ISSUE:21`, clients behind an extra access point shown as wired, plus a request for band, access point, signal and authentication attributes.
+- Signal quality: real-device observation with an anonymized record. Firmware version and a full record are still missing.
+
 ## adrighem
 
 - Repository owner and primary maintainer.

@@ -10,7 +10,13 @@
 - Prefer proactive context renewal before the 30-minute timeout when possible; keep reactive retry handling as a fallback.
 - Prefer `NMC.Guest` for guest Wi-Fi get/set, with `sah.Device.WiFi.Radio` as fallback.
 
+- Device records are untrusted input: `ULinks` may carry a link `Type` of `default` with the VAP name only in `Key`, and one MAC can appear in several records (IPv4 and IPv6, LAN and guest). Merge first, classify and filter afterwards.
+- A partial device answer must never be reported as a complete list. Raise instead, so the coordinator keeps the previous list.
+- Optional lookups (DHCP reservations, guest tree) must be listed in `_OPTIONAL_PERMISSION_DENIED_SERVICES`, otherwise error `13` resets the shared login context.
+
 ## Release hygiene
+
+- Release notes generated before `include-commit-authors` was enabled lack author credit. Check the first release after a config change by hand.
 
 - After release-please merges a release PR, feature branches created before the release can carry stale `manifest.json` versions. Check branch manifests before merging follow-up fixes.
 

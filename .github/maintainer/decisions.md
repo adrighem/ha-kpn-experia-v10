@@ -1,5 +1,37 @@
 # Maintainer Decisions
 
+## 2026-12-27 - A typed Ethernet link reads `ethernet`, also with the `ssw_sta` tag
+
+- Live test on a network where the router's Wi-Fi is off and all clients sit behind third-party access points on one wired port: every client has a typed `ethernet` uplink and no VAP name. Since `v3.5.0` all 10 device trackers were unavailable, because `PR:18` stopped treating the `ssw_sta` tag as Wi-Fi and wired tracking was off. The 10 trackers were exactly the 10 clients tagged `ssw_sta`.
+- Considered and rejected by the owner: reporting such clients as `unknown` so they are tracked with wired tracking off. It was implemented, verified live, and reverted the same day.
+- Decision: keep the `PR:18` behaviour. The router's link type wins, the client reads `ethernet`, and it is filtered when wired tracking is off. Networks with access points of another brand enable "track wired devices". The README says so; the next release notes should repeat it for people who lost trackers on `v3.5.0`.
+- On this router `SSWSta` holds only empty placeholders (no association MAC, no band support), so it gives no band or access point information here.
+
+## 2026-12-27 - Classify Wi-Fi from the virtual access point name (`ISSUE:21`)
+
+- Link evidence is parsed once per record into `LinkInfo(connection_type, wifi_band)` in the pure module `discovery.py`. Precedence: typed uplink, then a VAP name in the uplink key, then a VAP name in the node key or interface fields, then the older tag and interface rules, then the topology parent.
+- The band is read from the VAP name (`vap<band>g<n>`), with no fixed list of names. An unknown band number means Wi-Fi with the band omitted.
+- A band is inherited only from a parent that is itself a VAP node, never from a node's uplink interface: an extender's backhaul band says nothing about its clients. A typed Wi-Fi link without a VAP key does not borrow the interface band either. A wrong band is worse than an omitted one.
+- Connection type and band always come from the same record when duplicate MAC records are merged.
+- `wifi_band` is exposed only when known. `access_point_mac`, the access point name, signal strength and authentication state wait for router data from the reporter. `SSWSta.AssociationMACAddress` is never used: in the reported record it is the client's own MAC.
+
+## 2026-12-27 - Keep the login context on application errors
+
+- A router application error that is not about authentication no longer resets the shared login context; transport and unexpected errors still do. Before, one failing optional call forced a new login for all concurrent calls.
+- A failed request clears the context only if it is still the one the request was sent with, so a late failure cannot discard a context a concurrent call just renewed.
+- Accepted risk: an expired session reported in a form not recognised as authentication keeps the dead context. Backstop: when any core fetch (devices, router info, WAN info) fails for a reason other than a denied endpoint, the coordinator calls `reset_session()` after the poll, so the next poll logs in again. Cost: one login per poll, only while a core fetch is failing.
+- Parental control: the per-device switch reports unknown until schedules were fetched once. A failed `getSchedule` lookup only counts as "no schedule" for router application errors; transport and authentication failures propagate, so a real schedule is not replaced on a guess.
+
+## 2026-12-26 - Harden device discovery before extending it for `ISSUE:21`
+
+- A code review prompted by `ISSUE:21` found robustness defects in the device path that are independent of the feature request. Decided to fix those first on `fix/device-discovery-robustness` and to plan the feature separately in `work/backlog.md`.
+- Only the `Active==true` device query is required for a complete view. A client missing from the inactive query still reads as not connected, so a failed inactive query is tolerated. A failed active query needs the LAN topology to succeed, otherwise `get_devices` raises and the coordinator keeps the previous list. The guest topology stays optional.
+- The wired filter runs once, after duplicate MAC records are merged. Filtering per record let a duplicate untyped record bypass the filter.
+- Duplicate MAC records merge with the active record leading (the newer one on a tie). The other record only fills gaps: an IPv4 address and a known connection type.
+- The DHCP reservation lookup is optional metadata: permission denied no longer resets the shared login context, and the lookup is bounded to 10 seconds.
+- After the first poll, a failure of all three core fetches (devices, router info, WAN info) on more than three consecutive polls raises `UpdateFailed` so entities become unavailable. Three fully failed polls are tolerated (owner decision), because session renewal on firmware `V10.C.25.08.15` can fail one whole poll (`ISSUE:11`). Partial failures keep using cached values as before.
+- Not changed, by decision: `ssw_sta` alone stays non-evidence of Wi-Fi (`PR:18`), and the existing `ip_assignment` and `connection_type` attributes keep the string `unknown` because templates depend on it. New optional attributes will be omitted when the router gives no data.
+
 ## 2026-07-05 - Proactively renew context before router session timeout
 
 - Follow-up question asked whether the integration can prevent reconnect symptoms instead of only handling the first expired-session response.
