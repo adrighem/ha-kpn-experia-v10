@@ -5,7 +5,7 @@
 
 ### Features
 
-* expose device IP assignment and connection type ([#18](https://github.com/adrighem/ha-kpn-experia-v10/issues/18)) ([df529d4](https://github.com/adrighem/ha-kpn-experia-v10/commit/df529d4f75bcc14faebca4852fa70f7fc8df919d)), closes [#16](https://github.com/adrighem/ha-kpn-experia-v10/issues/16)
+* expose device IP assignment and connection type ([#18](https://github.com/adrighem/ha-kpn-experia-v10/issues/18)) ([df529d4](https://github.com/adrighem/ha-kpn-experia-v10/commit/df529d4f75bcc14faebca4852fa70f7fc8df919d)) ([@Rob801801](https://github.com/Rob801801)), closes [#16](https://github.com/adrighem/ha-kpn-experia-v10/issues/16)
 
 ## [3.4.0](https://github.com/adrighem/ha-kpn-experia-v10/compare/v3.3.0...v3.4.0) (2026-11-29)
 
