@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.7.0](https://github.com/adrighem/ha-kpn-experia-v10/compare/v3.6.0...v3.7.0) (2026-12-27)
+
+
+### Features
+
+* **device_tracker:** expose access point, signal strength and authentication state ([#26](https://github.com/adrighem/ha-kpn-experia-v10/issues/26)) ([b6f6ba3](https://github.com/adrighem/ha-kpn-experia-v10/commit/b6f6ba33660fd92f07c7fd8524511c6cad17363c)), closes [#24](https://github.com/adrighem/ha-kpn-experia-v10/issues/24)
+
 ## [3.6.0](https://github.com/adrighem/ha-kpn-experia-v10/compare/v3.5.0...v3.6.0) (2026-12-26)
 
 
