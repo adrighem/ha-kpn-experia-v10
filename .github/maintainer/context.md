@@ -19,5 +19,6 @@ Tone and public posture:
 
 Known maintenance constraints:
 
+- Only `context.md`, `decisions.md`, `patterns.md` and `standing-rules.md` are tracked in git. Run state (`state.json`, `runs.md`, `reports/`, `index/`, `notes/`, `work/`) and `contributors.md` are local only and ignored: notes on people do not belong in a public repository, and run state is rebuilt from GitHub.
 - The installed open-source-maintainer skill is missing its optional `references/` and `scripts/` files in this environment, so the first run used manual GitHub CLI capture.
 - Local working trees may contain router probing scratch files; avoid committing them unless intentionally promoted into tests or documentation.
