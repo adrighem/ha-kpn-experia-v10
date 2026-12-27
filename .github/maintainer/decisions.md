@@ -1,5 +1,15 @@
 # Maintainer Decisions
 
+## 2026-12-27 - Access point, signal and authentication attributes (`ISSUE:24`)
+
+- Data from the reporter of `ISSUE:21` (Experia Box V10A, two SuperWifi 2 `WE620242s` on firmware `SW2.C.26.15.00`, cabled to the router): the MAC in a client's link key (`_<mac>_vap2g0priv`) equals the access point's own `PhysAddress`, not a per-radio BSSID. So `access_point_mac` is read from the link key and `access_point` is the `Name` of the device record with that MAC. No BSSID mapping is needed.
+- The name is resolved before the wired filter, because the access point itself is a wired device.
+- `SignalStrength` and `AuthenticationState` were only seen on a client of the router's own radio (`Layer2Interface: wl1`, link `vap2g0priv` typed `wifi`). The full record of a client behind a SuperWifi has neither field. They are read from the client's own record, for Wi-Fi clients only.
+- `signal_strength` is only exposed for a connected client and only when negative. Assumption, not confirmed by router data: a disconnected client keeps a stale value and `0` means no measurement.
+- Clients on the router's own Wi-Fi get no `access_point` (the key has no MAC). Open owner choice: report the router itself there.
+- An access point is inherited in a topology tree only from a parent that is itself a VAP node, same rule as the band.
+- Not verified: access points with a wireless uplink, other access point models, the meaning of the access point's `Alternative` MAC list. Not live-tested: the owner's network has no KPN access point.
+
 ## 2026-12-27 - A typed Ethernet link reads `ethernet`, also with the `ssw_sta` tag
 
 - Live test on a network where the router's Wi-Fi is off and all clients sit behind third-party access points on one wired port: every client has a typed `ethernet` uplink and no VAP name. Since `v3.5.0` all 10 device trackers were unavailable, because `PR:18` stopped treating the `ssw_sta` tag as Wi-Fi and wired tracking was off. The 10 trackers were exactly the 10 clients tagged `ssw_sta`.
@@ -31,6 +41,14 @@
 - The DHCP reservation lookup is optional metadata: permission denied no longer resets the shared login context, and the lookup is bounded to 10 seconds.
 - After the first poll, a failure of all three core fetches (devices, router info, WAN info) on more than three consecutive polls raises `UpdateFailed` so entities become unavailable. Three fully failed polls are tolerated (owner decision), because session renewal on firmware `V10.C.25.08.15` can fail one whole poll (`ISSUE:11`). Partial failures keep using cached values as before.
 - Not changed, by decision: `ssw_sta` alone stays non-evidence of Wi-Fi (`PR:18`), and the existing `ip_assignment` and `connection_type` attributes keep the string `unknown` because templates depend on it. New optional attributes will be omitted when the router gives no data.
+
+## 2026-12-04 - Merge release PR despite stuck PR-event CI
+
+- `PR:19` (release 3.5.0) sat open with `Tests` and `HACS Validation` PR-event runs stuck at `completed`/`action_required` with zero jobs and zero check-runs; `mergeStateStatus` was `UNSTABLE`.
+- Diagnosis: release-please opens its PR from the `release-please--branches--master` branch, which GitHub treats as fork-like for PR events, so secrets (including `GITHUB_TOKEN` as needed by `release-please-action` and the validation steps) are withheld and the workflows never start jobs. Same pattern seen on `PR:17` (release 3.4.0) in November.
+- Decided to merge `PR:19` with owner approval without waiting for the PR-event checks, because the identical commits already passed all push-event checks on master (`Tests` 3.12/3.13, `HACS Validation`, `release-please` all green) and the diff was the standard 3-file release-please bump.
+- After merge, push-event CI on master ran green and release-please published tag `v3.5.0`.
+- Follow-up candidate (not done this run): make release-please push tags directly to master (`release-please` extra-files mode without PR) or document the `action_required` PR runs as expected noise, so future release PRs do not look blocked.
 
 ## 2026-07-05 - Proactively renew context before router session timeout
 

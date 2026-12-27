@@ -5,7 +5,8 @@ Updated 2026-12-27. Everything marked done shipped in `v3.6.0` (`PR:22`, release
 Live run confirmed: the integration loads, polls succeed with one login, the 10 device trackers and their parental switches came back under their existing entity IDs (they had been unavailable since `v3.5.0`), no warnings or errors. Not confirmed live: `wifi_band` (this network has no VAP data), the 25 minute login cadence over a longer run, failure paths.
 
 Done: A1, A2, A3, A4, B1, B2, B3, B6, B7, B8.
-Open: A5, A6, A7 (tracked in `ISSUE:24`, blocked on router data requested from the reporter in `ISSUE:21`), B4, B5 (need a live Home Assistant to verify).
+Implemented, not released: A5, A6, A7 (`ISSUE:24`) on local branch `feat/access-point-attributes`, from router data the reporter posted on `ISSUE:21` on 2026-12-27. See `decisions.md`.
+Open: B4, B5 (need a live Home Assistant to verify).
 
 Open questions found during implementation:
 
