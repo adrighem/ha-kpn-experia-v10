@@ -19,6 +19,7 @@
 - Release notes generated before `include-commit-authors` was enabled lack author credit. Check the first release after a config change by hand.
 
 - After release-please merges a release PR, feature branches created before the release can carry stale `manifest.json` versions. Check branch manifests before merging follow-up fixes.
+- Release-please PRs from `release-please--branches--master` show `Tests` and `HACS Validation` PR-event runs as `completed`/`action_required` with zero jobs. This is GitHub withholding secrets (including `GITHUB_TOKEN`) for PR events from branches it treats as fork-like, not a real CI failure. Verify the same commits passed push-event checks on master before merging; do not wait on the stuck PR-event runs.
 
 - A merge commit repeats the pull request title in the release notes when that title is a `feat` or `fix`. Give such pull requests a `chore` title or squash-merge them, and check the release pull request before merging.
 - `refs #N` in a commit body is rendered as "closes #N" in the release notes and closes the issue on release. Leave the reference out when an issue must stay open.

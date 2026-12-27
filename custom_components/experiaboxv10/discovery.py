@@ -11,7 +11,9 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 # A link key is an interface name, optionally behind the access point's MAC.
-_PREFIXED_KEY = re.compile(r"^_?(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}_(.+)$", re.IGNORECASE)
+_PREFIXED_KEY = re.compile(
+    r"^_?((?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2})_(.+)$", re.IGNORECASE
+)
 # Virtual access points are named vap<band>g<suffix>, such as vap5g0guest.
 _VAP_NAME = re.compile(r"^vap(\d+)g\d+", re.IGNORECASE)
 _WIFI_BANDS = {"2": "2.4GHz", "5": "5GHz", "6": "6GHz"}
@@ -29,14 +31,24 @@ class Device:
     ip_assignment: str = "unknown"
     connection_type: str = "unknown"
     wifi_band: str | None = None
+    access_point_mac: str | None = None
+    access_point: str | None = None
+    signal_strength: int | None = None
+    authentication_state: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class LinkInfo:
-    """How a client is connected; wifi_band is only set for Wi-Fi."""
+    """How a client is connected; the optional fields are only set for Wi-Fi.
+
+    access_point_mac is the MAC in front of the VAP name in a link key: the
+    base MAC of the access point serving the client. Clients on the router's
+    own radios have a bare VAP name, so no access point MAC.
+    """
 
     connection_type: str
     wifi_band: str | None = None
+    access_point_mac: str | None = None
 
 
 _NO_LINK = LinkInfo("unknown")
@@ -52,8 +64,12 @@ def _key_link(key: object) -> LinkInfo | None:
     if not isinstance(key, str):
         return None
     prefixed = _PREFIXED_KEY.match(key)
-    vap = _VAP_NAME.match(prefixed[1] if prefixed else key)
-    return LinkInfo("wifi", _WIFI_BANDS.get(vap[1])) if vap else None
+    vap = _VAP_NAME.match(prefixed[2] if prefixed else key)
+    if not vap:
+        # The MAC prefix alone, as in _<mac>_ETH0, is not evidence of Wi-Fi.
+        return None
+    access_point_mac = prefixed[1].upper().replace("-", ":") if prefixed else None
+    return LinkInfo("wifi", _WIFI_BANDS.get(vap[1]), access_point_mac)
 
 
 def _ulink_link(link: dict[str, Any]) -> LinkInfo | None:
@@ -63,7 +79,7 @@ def _ulink_link(link: dict[str, Any]) -> LinkInfo | None:
         return LinkInfo("ethernet")
     vap = _key_link(link.get("Key"))
     if link_type in _WIFI_LINK_TYPES:
-        return LinkInfo("wifi", vap.wifi_band if vap else None)
+        return vap or LinkInfo("wifi")
     return vap
 
 
@@ -71,7 +87,11 @@ def _best_link(links: Iterable[LinkInfo | None]) -> LinkInfo | None:
     """Prefer Wi-Fi with a known band, then any Wi-Fi, then Ethernet."""
     return max(
         (link for link in links if link),
-        key=lambda link: (link.connection_type == "wifi", link.wifi_band is not None),
+        key=lambda link: (
+            link.connection_type == "wifi",
+            link.wifi_band is not None,
+            link.access_point_mac is not None,
+        ),
         default=None,
     )
 
@@ -100,7 +120,8 @@ def _read_links(record: dict[str, Any], parent: LinkInfo) -> tuple[LinkInfo, Lin
     """Return a record's link and the link its topology children inherit.
 
     Prefer the actual client link over tags and an extender's uplink. Only
-    Wi-Fi is inherited, and a band only from a parent that is itself a VAP.
+    Wi-Fi is inherited, and a band or an access point only from a parent that
+    is itself a VAP.
     """
     raw_links = record.get("ULinks")
     ulinks = [
@@ -120,7 +141,7 @@ def _read_links(record: dict[str, Any], parent: LinkInfo) -> tuple[LinkInfo, Lin
         return own, _NO_LINK
     # Children sit behind this node, so only a VAP node hands down its band:
     # an extender's uplink band says nothing about its own clients.
-    inherited = LinkInfo("wifi", node_vap.wifi_band if node_vap else None)
+    inherited = node_vap or LinkInfo("wifi")
     if own.wifi_band is None:
         # A VAP with an unknown band number still blocks the parent's band,
         # and a typed link without a VAP key does not borrow the uplink's band.
@@ -130,7 +151,11 @@ def _read_links(record: dict[str, Any], parent: LinkInfo) -> tuple[LinkInfo, Lin
             or (uplink_vap if ulink is None else None)
         )
         if named is None:
-            own = replace(own, wifi_band=parent.wifi_band)
+            own = replace(
+                own,
+                wifi_band=parent.wifi_band,
+                access_point_mac=parent.access_point_mac,
+            )
     return own, inherited
 
 
@@ -151,12 +176,31 @@ def _ip_assignment(
     return "reserved" if reserved else "unknown"
 
 
+def _signal_strength(record: dict[str, Any]) -> int | None:
+    """Return the signal in dBm of a connected client, else None.
+
+    Only a negative number counts: a disconnected client keeps its last
+    value, and zero is what the router reports when it has no measurement.
+    """
+    value = record.get("SignalStrength")
+    if not record.get("Active") or isinstance(value, bool):
+        return None
+    return value if isinstance(value, int) and value < 0 else None
+
+
+def _authentication_state(record: dict[str, Any]) -> bool | None:
+    """Return whether the client is authenticated, when the router says so."""
+    value = record.get("AuthenticationState")
+    return value if isinstance(value, bool) else None
+
+
 def _merge_devices(previous: Device, current: Device) -> Device:
     """Merge two records for one MAC.
 
     The active record leads, or the newer one on a tie. The other record
-    only fills gaps: an IPv4 address and a known connection type. The band
-    always comes from the same record as the connection type.
+    only fills gaps: an IPv4 address and a known connection type. Everything
+    about the link (band, access point, signal, authentication) always comes
+    from the same record as the connection type.
     """
     primary, secondary = (
         (previous, current)
@@ -175,6 +219,9 @@ def _merge_devices(previous: Device, current: Device) -> Device:
         ip_assignment=address.ip_assignment,
         connection_type=link.connection_type,
         wifi_band=link.wifi_band,
+        access_point_mac=link.access_point_mac,
+        signal_strength=link.signal_strength,
+        authentication_state=link.authentication_state,
     )
 
 
@@ -191,6 +238,7 @@ class DeviceParser:
         mac = str(record["PhysAddress"]).upper()
         ip = str(record.get("IPAddress") or "")
         source = str(record.get("IPAddressSource") or "").lower()
+        wifi = link.connection_type == "wifi"
         return Device(
             mac,
             str(record.get("Name") or record.get("Key") or mac),
@@ -199,6 +247,10 @@ class DeviceParser:
             _ip_assignment(mac, ip, source, self._reserved_macs),
             link.connection_type,
             link.wifi_band,
+            # A client cannot be its own access point.
+            link.access_point_mac if link.access_point_mac != mac else None,
+            signal_strength=_signal_strength(record) if wifi else None,
+            authentication_state=_authentication_state(record) if wifi else None,
         )
 
     def _store_device(self, record: dict[str, Any], link: LinkInfo) -> None:
@@ -206,6 +258,19 @@ class DeviceParser:
         device = self._device_from_record(record, link)
         previous = self.devices.get(device.mac)
         self.devices[device.mac] = _merge_devices(previous, device) if previous else device
+
+    def named_devices(self) -> list[Device]:
+        """Return the devices, each with the name of its access point.
+
+        An access point is itself a device of the router, found by the MAC
+        from the client's link key. Without that record the name is omitted.
+        """
+        return [
+            replace(device, access_point=access_point.name)
+            if (access_point := self.devices.get(device.access_point_mac or ""))
+            else device
+            for device in self.devices.values()
+        ]
 
     def add_records(self, records: list[Any]) -> None:
         """Parse a flat list of device records."""

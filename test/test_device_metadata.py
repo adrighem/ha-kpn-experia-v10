@@ -418,3 +418,115 @@ async def test_client_on_wired_port_is_ethernet_with_or_without_station_tag(api,
     devices = await discover(api, [record(Tags=tags, **WIRED_PORT)], topology=topology)
     assert [(d.connection_type, d.wifi_band) for d in devices] == [("ethernet", None)]
     assert await api.get_devices(False) == []
+
+
+# Shapes reported for KPN SuperWifi access points cabled to the router: the
+# client's link key carries the access point's own MAC, and the access point
+# is a device of the router itself.
+AP_RECORD = {"PhysAddress": AP_MAC.lower(), "Key": AP_MAC, "Name": "Synthetic AP",
+             "Tags": "lan mac physical ssw eth ssw_sta", "Layer2Interface": "ETH2",
+             "InterfaceName": "ETH2", "ULinks": [{"Key": "ETH2", "Type": "ethernet"}]}
+ROUTER_RADIO = {"Layer2Interface": "wl1", "InterfaceName": "vap2g0priv",
+                "ULinks": [{"Key": "vap2g0priv", "Type": "wifi"}]}
+
+
+def link_details(device):
+    return (device.access_point_mac, device.access_point,
+            device.signal_strength, device.authentication_state)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("topology", [False, True])
+@pytest.mark.parametrize("track_wired", [False, True])
+async def test_client_names_its_access_point(api, topology, track_wired):
+    client = record(**extender_record(uplink("vap2g0priv")))
+    await discover(api, [client, record(**AP_RECORD)], topology=topology)
+    devices = {d.mac: d for d in await api.get_devices(track_wired)}
+    # The access point is a wired device, but names its clients either way.
+    assert (AP_MAC in devices) is track_wired
+    assert link_details(devices[MAC]) == (AP_MAC, "Synthetic AP", None, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("topology", [False, True])
+@pytest.mark.parametrize("link,expected", [
+    # Without the access point's own record there is a MAC but no name.
+    (uplink("vap5g0priv"), AP_MAC),
+    (uplink("vap5g0priv", "wifi", AP_MAC.lower().replace(":", "-") + "_"), AP_MAC),
+    (uplink("vap5g0priv", prefix=""), None),
+    (uplink("ETH0"), None),
+    (uplink("ETH0", "wifi"), None),
+    (uplink("vap5g0priv", "ethernet"), None),
+    # A client is never its own access point.
+    (uplink("vap5g0priv", prefix=f"_{MAC}_"), None),
+])
+async def test_access_point_mac_from_link_key(api, topology, link, expected):
+    device, = await discover(api, [record(ULinks=[link])], topology=topology)
+    assert link_details(device) == (expected, None, None, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("topology", [False, True])
+@pytest.mark.parametrize("fields,expected", [
+    ({"SignalStrength": -60, "AuthenticationState": True}, (-60, True)),
+    ({"SignalStrength": -60, "AuthenticationState": False}, (-60, False)),
+    ({"SignalStrength": 0, "AuthenticationState": "true"}, (None, None)),
+    ({"SignalStrength": "-60", "AuthenticationState": 1}, (None, None)),
+    ({"SignalStrength": True}, (None, None)),
+    ({"SignalStrength": 20}, (None, None)),
+    # A disconnected client keeps its last measurement, which is stale.
+    ({"SignalStrength": -60, "AuthenticationState": False, "Active": False},
+     (None, False)),
+    ({}, (None, None)),
+])
+async def test_signal_and_authentication_on_router_radio(api, topology, fields, expected):
+    device, = await discover(api, [record(**ROUTER_RADIO, **fields)], topology=topology)
+    # The router's own radios have no access point MAC in the link key.
+    assert link_details(device) == (None, None, *expected)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("topology", [False, True])
+async def test_wired_client_has_no_wifi_details(api, topology):
+    fields = {"SignalStrength": -60, "AuthenticationState": True, **WIRED_PORT}
+    device, = await discover(api, [record(**fields)], topology=topology)
+    assert link_details(device) == (None, None, None, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("parent,expected", [
+    # Only a parent that is itself a VAP names the access point of its clients.
+    ({"Key": f"_{AP_MAC}_vap5g0priv"}, ("5GHz", AP_MAC)),
+    ({"Key": "vap5g0priv"}, ("5GHz", None)),
+    ({"Key": "extender", "ULinks": [uplink("vap5g0priv")]}, (None, None)),
+])
+async def test_access_point_from_topology_parent(api, parent, expected):
+    child = record(ULinks=[{"Key": "", "Type": "wifi"}])
+    route(api, lan=[{**parent, "Children": [child]}])
+    device, = await api.get_devices(True)
+    assert (device.wifi_band, device.access_point_mac) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("topology", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_merge_keeps_link_details_with_the_connection_type(api, topology, reverse):
+    records = [record(ULinks=[{"Type": "ethernet"}]),
+               record(Active=False, ULinks=[uplink("vap5g0priv")],
+                      AuthenticationState=False),
+               record(**AP_RECORD)]
+    devices = await discover(api, records[::-1] if reverse else records, topology=topology)
+    device, = (d for d in devices if d.mac == MAC)
+    assert device.connection_type == "ethernet"
+    assert link_details(device) == (None, None, None, None)
+
+
+def test_tracker_link_attributes():
+    device = Device(MAC, "client", "192.0.2.10", True, "dynamic", "wifi", "5GHz",
+                    AP_MAC, "Synthetic AP", -60, False)
+    attributes = tracker_attributes(device)
+    assert attributes["access_point_mac"] == AP_MAC
+    assert attributes["access_point"] == "Synthetic AP"
+    assert attributes["signal_strength"] == -60
+    # False is a value, not a missing one.
+    assert attributes["authentication_state"] is False

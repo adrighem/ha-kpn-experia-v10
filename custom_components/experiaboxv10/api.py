@@ -424,7 +424,7 @@ class ExperiaBoxV10Api:
 
         # Filter after merging, so duplicate records cannot dodge the filter.
         return [
-            device for device in parser.devices.values()
+            device for device in parser.named_devices()
             if track_wired_devices or device.connection_type != "ethernet"
         ]
 

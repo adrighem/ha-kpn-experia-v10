@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "repository": "adrighem/ha-kpn-experia-v10",
   "lastRun": {
-    "id": "2026-12-26T20-00-00Z",
+    "id": "2026-12-27T12-00-00Z",
     "mode": "maintain-ship",
-    "capturedAt": "2026-12-26T20:00:00Z",
+    "capturedAt": "2026-12-27T12:00:00Z",
     "captureMethod": "manual-gh-cli",
     "openIssues": 1,
     "openPullRequests": 0,
