@@ -17,7 +17,13 @@ from .entity import ExperiaBoxV10ClientEntity
 _LOGGER = logging.getLogger(__name__)
 
 # Device fields exposed as attributes only when the router reports them.
-_OPTIONAL_ATTRIBUTES: tuple[str, ...] = ("wifi_band",)
+_OPTIONAL_ATTRIBUTES: tuple[str, ...] = (
+    "wifi_band",
+    "access_point",
+    "access_point_mac",
+    "signal_strength",
+    "authentication_state",
+)
 
 
 async def async_setup_entry(

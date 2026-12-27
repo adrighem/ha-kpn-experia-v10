@@ -57,6 +57,13 @@ the name of the virtual access point (such as `vap5g0priv`) in their link.
 Wi-Fi clients can also have `wifi_band` (`2.4GHz`, `5GHz`, or `6GHz`); the
 attribute is omitted when the router does not report the band or the client is
 not on Wi-Fi.
+A Wi-Fi client behind a KPN access point (such as the SuperWifi) also has
+`access_point_mac`, the MAC address of that access point, and `access_point`,
+its name on the router. Both are omitted for clients on the router's own Wi-Fi.
+Clients on the router's own Wi-Fi can have `signal_strength` (in dBm, only
+while connected) and `authentication_state` (`true` or `false`); the router
+does not report these for clients behind an access point.
+All of these are omitted rather than guessed when the router gives no data.
 DHCP reservations are cached for five minutes. If their lookup fails, DHCP
 assignment is `unknown` until the next successful refresh; device discovery
 continues. Disconnected clients retain the metadata reported by the router,
