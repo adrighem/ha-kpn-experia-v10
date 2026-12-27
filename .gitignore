@@ -131,3 +131,13 @@ dmypy.json
 
 # Ruff
 .ruff_cache/
+
+# Maintainer run state and notes on contributors: local only.
+# The decision log, patterns, context and standing rules stay tracked.
+.github/maintainer/contributors.md
+.github/maintainer/state.json
+.github/maintainer/runs.md
+.github/maintainer/reports/
+.github/maintainer/index/
+.github/maintainer/notes/
+.github/maintainer/work/
