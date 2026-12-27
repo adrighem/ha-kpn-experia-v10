@@ -1,11 +1,11 @@
 # Maintainer Backlog
 
-Updated 2026-12-27. Everything marked done was delivered through branch `fix/device-discovery-robustness`. Verified by unit tests (283 on Python 3.12 and 3.13) and by a live run on a real Home Assistant (Core 2026.12.3, Python 3.14) on 2026-12-27.
+Updated 2026-12-27. Everything marked done shipped in `v3.6.0` (`PR:22`, released 2026-12-26). Verified by unit tests (283 on Python 3.12 and 3.13) and by a live run on a real Home Assistant (Core 2026.12.3, Python 3.14) on 2026-12-27.
 
 Live run confirmed: the integration loads, polls succeed with one login, the 10 device trackers and their parental switches came back under their existing entity IDs (they had been unavailable since `v3.5.0`), no warnings or errors. Not confirmed live: `wifi_band` (this network has no VAP data), the 25 minute login cadence over a longer run, failure paths.
 
 Done: A1, A2, A3, A4, B1, B2, B3, B6, B7, B8.
-Open: A5, A6, A7 (blocked on router data from the reporter), B4, B5 (need a live Home Assistant to verify).
+Open: A5, A6, A7 (tracked in `ISSUE:24`, blocked on router data requested from the reporter in `ISSUE:21`), B4, B5 (need a live Home Assistant to verify).
 
 Open questions found during implementation:
 
@@ -63,6 +63,5 @@ Suggested order: commit and release the robustness branch, then A1 to A4 as one 
 
 ## Housekeeping
 
-- Keep local scratch files out of the repository root before any `git add`.
-- The `v3.5.0` GitHub release notes lack author credit for `PR:18`. `CHANGELOG.md` is corrected locally; editing the published release is a public action and needs approval.
+- The `v3.5.0` GitHub release notes lack author credit for `PR:18`. `CHANGELOG.md` is corrected; editing the published release is a public action and needs approval.
 - The `approved` label on `ISSUE:21` did not produce an investigator comment or branch. Check that automation.

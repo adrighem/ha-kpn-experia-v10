@@ -10,3 +10,5 @@
 - `ISSUE:16` -> `PR:18` -> release `v3.5.0`: device tracker `ip_assignment` and `connection_type`.
 - `ISSUE:21` -> `PR:18`: the reporter's record (`ULinks` type `default`, VAP name in `Key`) is misclassified as `ethernet` by the classification added in `PR:18`.
 - `ISSUE:21` -> local branch `fix/device-discovery-robustness`: robustness fixes found during review, prerequisite for the feature work planned in `work/backlog.md`.
+- `ISSUE:21` -> `PR:22` -> release `v3.6.0`: Wi-Fi classification from the VAP name, `wifi_band`, device discovery and session hardening. Closed by the release.
+- `ISSUE:21` -> `ISSUE:24`: follow-up for access point identification, signal strength and authentication state.
