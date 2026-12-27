@@ -20,6 +20,9 @@
 
 - After release-please merges a release PR, feature branches created before the release can carry stale `manifest.json` versions. Check branch manifests before merging follow-up fixes.
 
+- A merge commit repeats the pull request title in the release notes when that title is a `feat` or `fix`. Give such pull requests a `chore` title or squash-merge them, and check the release pull request before merging.
+- `refs #N` in a commit body is rendered as "closes #N" in the release notes and closes the issue on release. Leave the reference out when an issue must stay open.
+
 ## Validation
 
 - Minimum local verification for code changes: run the CI-style pytest command from `.github/workflows/tests.yml`.
